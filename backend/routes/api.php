@@ -213,11 +213,11 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('/rescue/missions', [RescueMissionController::class, 'missions']);
         Route::post('/rescue/missions', [RescueMissionController::class, 'store']);
         Route::post('/rescue/hotline-intake', [RescueMissionController::class, 'hotlineIntake']);
-        Route::put('/rescue/missions/{id}/status', [RescueMissionController::class, 'updateStatus']);
-        Route::patch('/rescue/missions/{id}', [RescueMissionController::class, 'updateStatus']);
-        Route::patch('/rescue/missions/{id}/shelter', [RescueMissionController::class, 'updateStatus']);
-        Route::post('/rescue/missions/{id}/archive', [RescueMissionController::class, 'archiveMission']);
-        Route::post('/rescue/missions/{id}/unarchive', [RescueMissionController::class, 'unarchiveMission']);
+        Route::put('/rescue/missions/{id}/status', [RescueMissionController::class, 'updateStatus'])->whereNumber('id');
+        Route::patch('/rescue/missions/{id}', [RescueMissionController::class, 'updateStatus'])->whereNumber('id');
+        Route::patch('/rescue/missions/{id}/shelter', [RescueMissionController::class, 'updateStatus'])->whereNumber('id');
+        Route::post('/rescue/missions/{id}/archive', [RescueMissionController::class, 'archiveMission'])->whereNumber('id');
+        Route::post('/rescue/missions/{id}/unarchive', [RescueMissionController::class, 'unarchiveMission'])->whereNumber('id');
         Route::post('/rescue/missions/archive-completed', [RescueMissionController::class, 'archiveCompletedMissions']);
 
         // 13. System Settings (Readable by all LGU staff and Admin)

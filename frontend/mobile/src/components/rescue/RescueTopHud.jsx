@@ -1,5 +1,5 @@
-import React from 'react';
-import { View, Text, TouchableOpacity, ActivityIndicator } from 'react-native';
+import React, { useState } from 'react';
+import { View, Text, TouchableOpacity, ActivityIndicator, ScrollView } from 'react-native';
 import {
   ArrowLeft,
   Radio,
@@ -21,6 +21,7 @@ export default function RescueTopHud({
   isDarkMode,
   colors,
   refetchMissions,
+  onRefreshRoute,
   currentStep,
   getTurnIcon,
   activeTargetName,
@@ -42,10 +43,17 @@ export default function RescueTopHud({
   onOpenChangeShelter,
   styles,
 }) {
+  const [topHudHeight, setTopHudHeight] = useState(0);
+  const dynamicTopOffset = topHudHeight > 0 ? topHudHeight + 8 : insets.top + (activeMission ? 176 : 78);
+
   return (
     <>
       {/* ─── TOP TACTICAL NAVIGATION HUD ─── */}
-      <View style={[styles.topHudContainer, { paddingTop: insets.top + spacing.xs }]} pointerEvents="box-none">
+      <View
+        style={[styles.topHudContainer, { paddingTop: insets.top + spacing.xs }]}
+        pointerEvents="box-none"
+        onLayout={(e) => setTopHudHeight(e.nativeEvent.layout.height)}
+      >
         {/* Header Bar */}
         <View style={styles.topHudHeader} pointerEvents="auto">
           <TouchableOpacity
@@ -71,7 +79,10 @@ export default function RescueTopHud({
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
             <TouchableOpacity
               style={styles.mapStyleBtn}
-              onPress={() => refetchMissions && refetchMissions()}
+              onPress={() => {
+                refetchMissions && refetchMissions();
+                onRefreshRoute && onRefreshRoute();
+              }}
               accessibilityLabel="Refresh Missions"
             >
               <RotateCcw size={15} color={colors.textSecondary} />
@@ -128,6 +139,7 @@ export default function RescueTopHud({
                   paddingHorizontal: 10,
                   paddingVertical: 5,
                   marginTop: 4,
+                  marginBottom: 6,
                 }}
               >
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, marginRight: 6 }}>
@@ -202,11 +214,16 @@ export default function RescueTopHud({
         <View
           style={[
             styles.freeCamPillContainer,
-            { top: insets.top + (activeMission ? 144 : 72) },
+            { top: dynamicTopOffset },
           ]}
           pointerEvents="box-none"
         >
-          <View style={styles.freeCamBar}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.freeCamScroll}
+            contentContainerStyle={styles.freeCamBar}
+          >
             <View style={styles.freeCamBadge}>
               <Text style={styles.freeCamBadgeText}>🎥 FREE CAM</Text>
             </View>
@@ -219,9 +236,9 @@ export default function RescueTopHud({
               hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
               accessibilityLabel="Recenter on Rescuer Vehicle"
             >
-              <Crosshair size={13} color="#10b981" />
+              <Crosshair size={12} color="#10b981" />
               <Text style={[styles.freeCamActionBtnText, { color: '#10b981' }]}>
-                RECENTER VEHICLE
+                RECENTER
               </Text>
             </TouchableOpacity>
 
@@ -234,7 +251,7 @@ export default function RescueTopHud({
                 hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                 accessibilityLabel="Center on Destination"
               >
-                <MapPin size={13} color="#38bdf8" />
+                <MapPin size={12} color="#38bdf8" />
                 <Text style={[styles.freeCamActionBtnText, { color: '#38bdf8' }]}>
                   {isTransportPhase ? 'SHELTER' : 'DESTINATION'}
                 </Text>
@@ -249,12 +266,12 @@ export default function RescueTopHud({
               hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
               accessibilityLabel="Fit Entire Route"
             >
-              <Navigation size={13} color="#f59e0b" />
+              <Navigation size={12} color="#f59e0b" />
               <Text style={[styles.freeCamActionBtnText, { color: '#f59e0b' }]}>
                 FIT ROUTE
               </Text>
             </TouchableOpacity>
-          </View>
+          </ScrollView>
         </View>
       )}
 
@@ -262,7 +279,7 @@ export default function RescueTopHud({
       {proximityAnnouncement && (
         <View style={{
           position: 'absolute',
-          top: insets.top + 72,
+          top: dynamicTopOffset,
           left: 16,
           right: 16,
           backgroundColor: '#0f172a',

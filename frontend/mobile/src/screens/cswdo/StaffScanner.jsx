@@ -692,7 +692,7 @@ export default function StaffScanner() {
         <ScrollView
           contentContainerStyle={[
             styles.scrollContent,
-            { paddingBottom: Math.max(140, insets.bottom + 95) },
+            { paddingBottom: Math.max(160, insets.bottom + 120) },
           ]}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"

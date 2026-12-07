@@ -39,11 +39,15 @@ export default function RescueMissionActionBar({
   insets,
   colors,
   styles,
+  onDockLayout,
 }) {
   if (showDemoControls) return null;
 
   return (
-    <View style={[styles.bottomDock, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+    <View
+      style={[styles.bottomDock, { paddingBottom: Math.max(insets.bottom, 16) }]}
+      onLayout={onDockLayout}
+    >
       {(currentMission || isSimulationActive) ? (
         <View>
           {/* Target Status Banner */}
@@ -146,7 +150,7 @@ export default function RescueMissionActionBar({
                 onPress={() => handleCallVictim && handleCallVictim(activeMission?.victim_phone)}
               >
                 <Phone size={14} color={colors.white} />
-                <Text style={styles.dockBtnText}>Call Victim</Text>
+                <Text style={styles.dockBtnText} numberOfLines={1}>Call Victim</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -160,7 +164,7 @@ export default function RescueMissionActionBar({
                 }
               >
                 <MessageSquare size={14} color={colors.white} />
-                <Text style={styles.dockBtnText}>Quick SMS</Text>
+                <Text style={styles.dockBtnText} numberOfLines={1}>Quick SMS</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -169,7 +173,7 @@ export default function RescueMissionActionBar({
                 accessibilityLabel="Open External Google Maps"
               >
                 <Navigation size={14} color="#94a3b8" />
-                <Text style={[styles.dockBtnText, { color: '#94a3b8' }]}>Maps</Text>
+                <Text style={[styles.dockBtnText, { color: '#94a3b8' }]} numberOfLines={1}>Maps</Text>
               </TouchableOpacity>
             </View>
           )}

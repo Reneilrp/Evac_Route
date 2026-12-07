@@ -7,6 +7,31 @@
  * - Strictly detours around truly impassable barriers (severity === 'critical', collapsed structures, downed high-voltage wires, armed siege).
  */
 
+import { calculateOfflineRoute } from './astarRouter.js';
+
+async function fetchJsonWithTimeout(url, timeoutMs = 8000) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, controller ? { signal: controller.signal } : undefined);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.json();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function computePolylineMeters(coords) {
+  if (!Array.isArray(coords) || coords.length < 2) return 0;
+  let total = 0;
+  for (let i = 0; i < coords.length - 1; i++) {
+    total += getHaversineDistanceMeters(coords[i][1], coords[i][0], coords[i + 1][1], coords[i + 1][0]);
+  }
+  return total;
+}
+
 // Helper to calculate Haversine distance in meters
 export function getHaversineDistanceMeters(lat1, lon1, lat2, lon2) {
   const R = 6371e3;
@@ -139,7 +164,8 @@ export async function fetchTacticalRescueRoute(
   token,
   capability = { isWaterCraft: false, isHighClearanceTruck: true },
   hazards = [],
-  customRoadblocks = []
+  customRoadblocks = [],
+  offlineGraph = null
 ) {
   if (!startCoord || !endCoord) return null;
 
@@ -173,22 +199,19 @@ export async function fetchTacticalRescueRoute(
   if (token) {
     try {
       let url = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true${excludeParam}&access_token=${token}`;
-      let res = await fetch(url);
-      let data = await res.json();
+      let data = await fetchJsonWithTimeout(url);
 
       // If strict multi-exclusion fails to find any route, retry with center-only exclusions
       if ((!data.routes || data.routes.length === 0) && excludeParam && criticalObstacles.length > 0) {
         const centerOnly = criticalObstacles.slice(0, 3).map(h => `point(${parseFloat(h.longitude).toFixed(6)} ${parseFloat(h.latitude).toFixed(6)})`).join(',');
         url = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&exclude=${encodeURIComponent(centerOnly)}&access_token=${token}`;
-        res = await fetch(url);
-        data = await res.json();
+        data = await fetchJsonWithTimeout(url);
       }
 
       // If still no route due to over-restrictive exclusion, try unconstrained driving route
       if ((!data.routes || data.routes.length === 0)) {
         const cleanUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&access_token=${token}`;
-        const cleanRes = await fetch(cleanUrl);
-        const cleanData = await cleanRes.json();
+        const cleanData = await fetchJsonWithTimeout(cleanUrl);
         if (cleanData.code === 'Ok' && cleanData.routes && cleanData.routes.length > 0) {
           data = cleanData;
 
@@ -224,8 +247,7 @@ export async function fetchTacticalRescueRoute(
               const detourPoint = [obsLng + dLng, obsLat + dLat];
 
               const detourUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${detourPoint[0].toFixed(6)},${detourPoint[1].toFixed(6)};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&access_token=${token}`;
-              const detourRes = await fetch(detourUrl);
-              const detourData = await detourRes.json();
+              const detourData = await fetchJsonWithTimeout(detourUrl);
               if (detourData.code === 'Ok' && detourData.routes && detourData.routes.length > 0) {
                 data = detourData;
               }
@@ -316,25 +338,76 @@ export async function fetchTacticalRescueRoute(
     }
   }
 
-  // 2. Resilient Direct Tactical Vector Fallback (for watercraft or offline emergency)
+  const isWater = capability.isWaterCraft;
+  const offlineMode = isWater
+    ? 'water_rescue'
+    : capability.isHighClearanceTruck
+    ? 'high_clearance_truck'
+    : 'medical_ambulance';
+
+  // 2. Offline / API-failure A* road-network graph fallback (follows real Zamboanga road edges)
+  try {
+    const astarHazards = [...(hazards || []), ...(criticalObstacles || [])];
+    const preloadedData = offlineGraph?.nodesMap && offlineGraph?.edgesBySource
+      ? { nodesMap: offlineGraph.nodesMap, edgesBySource: offlineGraph.edgesBySource, hazards: astarHazards }
+      : null;
+
+    const offlineResult = calculateOfflineRoute(startCoord, endCoord, preloadedData, offlineMode);
+    const isDirectAstarFallback = offlineResult?.warnings?.some((w) => w.includes('Direct route trajectory'));
+    if (
+      offlineResult?.status === 'success' &&
+      Array.isArray(offlineResult.path) &&
+      offlineResult.path.length > 2 &&
+      !isDirectAstarFallback
+    ) {
+      const roadDist = Math.round(computePolylineMeters(offlineResult.path));
+      return {
+        coordinates: offlineResult.path,
+        distanceMeters: roadDist,
+        durationSeconds: Math.round(roadDist / (isWater ? 9 : 11)),
+        steps: [
+          {
+            instruction: isWater
+              ? 'Follow flooded street / canal corridor (Offline A*)'
+              : 'Follow offline street network route toward target',
+            distanceMeters: roadDist,
+            type: 'straight',
+            modifier: '',
+          },
+          {
+            instruction: 'Arrive at destination point',
+            distanceMeters: 0,
+            type: 'arrive',
+            modifier: '',
+          },
+        ],
+        tacticalTelemetry: {
+          strategy: isWater ? 'water_corridor' : 'offline_astar',
+          badgeType: isWater ? 'water' : (criticalObstacles.length > 0 ? 'detour' : 'normal'),
+          statusText: isWater
+            ? 'WATER ROUTE (OFFLINE A*) • Local corridor active'
+            : 'OFFLINE A* ROUTE • Street graph navigation',
+          penetratedFloods: [],
+          detouredCriticalCount: criticalObstacles.length,
+          unitLabel: capability.label,
+          isFallback: true,
+        },
+      };
+    }
+  } catch (e) {
+    console.warn('[TacticalRescueRouter] Offline A* fallback failed:', e);
+  }
+
+  // 3. Last-resort Geodesic Vector Fallback (when offline AND road graph has no connecting path)
   const directDist = getHaversineDistanceMeters(
     startCoord[1],
     startCoord[0],
     endCoord[1],
     endCoord[0]
   );
-  const isWater = capability.isWaterCraft;
-
-  // Resilient street-grid corridor interpolation (avoids cutting diagonally through buildings)
-  let fallbackCoords = [startCoord, endCoord];
-  if (directDist > 60) {
-    // Follow orthogonal urban grid corner instead of diagonal cut across city blocks
-    const cornerPoint = [endCoord[0], startCoord[1]];
-    fallbackCoords = [startCoord, cornerPoint, endCoord];
-  }
 
   return {
-    coordinates: fallbackCoords,
+    coordinates: [startCoord, endCoord],
     distanceMeters: Math.round(directDist),
     durationSeconds: Math.round(directDist / (isWater ? 9 : 12)), // ~32 km/h water, ~43 km/h road
     steps: [
@@ -362,6 +435,7 @@ export async function fetchTacticalRescueRoute(
       penetratedFloods: [],
       detouredCriticalCount: criticalObstacles.length,
       unitLabel: capability.label,
+      isFallback: true,
     },
   };
 }

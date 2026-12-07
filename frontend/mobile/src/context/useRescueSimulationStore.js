@@ -134,6 +134,7 @@ export const useRescueSimulationStore = create((set, get) => ({
       simMission: {
         ...state.simMission,
         status: 'transporting',
+        target_shelter_id: targetShelter?.id ?? state.simMission?.target_shelter_id,
         target_shelter: targetShelter || state.simMission.target_shelter,
       },
       isNavigating: true,

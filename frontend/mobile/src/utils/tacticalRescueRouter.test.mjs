@@ -3,6 +3,7 @@ import {
   getHaversineDistanceMeters,
   getRescuerCapabilityProfile,
   evaluateHazardsForRescuer,
+  fetchTacticalRescueRoute,
 } from './tacticalRescueRouter.js';
 
 console.log('🧪 Starting Tactical Rescue Router & Roadblock Engine Tests...\n');
@@ -62,5 +63,44 @@ const d = getHaversineDistanceMeters(6.9126, 122.0729, 6.9150, 122.0750);
 assert.ok(d > 300 && d < 400, `Distance should be ~350m, got ${d}`);
 
 console.log('✅ 4. Haversine distance engine verified.');
+
+// 5. Test Offline A* Road-Graph Fallback when Mapbox token is absent/offline
+const mockOfflineGraph = {
+  nodesMap: {
+    1: { id: 1, lat: 6.9210, lng: 122.0750 },
+    2: { id: 2, lat: 6.9170, lng: 122.0700 },
+    3: { id: 3, lat: 6.9142, lng: 122.0618 },
+  },
+  edgesBySource: {
+    1: [
+      {
+        target_node: 2,
+        distance: 700,
+        geometry: [[122.0750, 6.9210], [122.0725, 6.9190], [122.0700, 6.9170]],
+      },
+    ],
+    2: [
+      {
+        target_node: 3,
+        distance: 950,
+        geometry: [[122.0700, 6.9170], [122.0660, 6.9155], [122.0618, 6.9142]],
+      },
+    ],
+  },
+};
+
+const offlineRoute = await fetchTacticalRescueRoute(
+  [122.0750, 6.9210],
+  [122.0618, 6.9142],
+  '',
+  truckProfile,
+  [],
+  [],
+  mockOfflineGraph
+);
+assert.ok(offlineRoute && offlineRoute.coordinates.length > 3, 'Offline route should follow multi-segment A* road graph');
+assert.strictEqual(offlineRoute.tacticalTelemetry.strategy, 'offline_astar');
+
+console.log('✅ 5. Offline A* road-graph fallback verified (avoids L-shape straight cuts).');
 
 console.log('\n🎉 ALL TACTICAL RESCUE ROUTER & ROADBLOCK ENGINE TESTS PASSED!');

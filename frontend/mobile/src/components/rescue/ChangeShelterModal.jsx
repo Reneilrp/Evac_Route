@@ -28,6 +28,7 @@ export default function ChangeShelterModal({
   victimHeadcount = 1,
   onSelectShelter,
   onProceedAnyway,
+  isSubmitting = false,
   isDarkMode = true,
 }) {
   const insets = useSafeAreaInsets();
@@ -88,6 +89,7 @@ export default function ChangeShelterModal({
           flex: 1,
           backgroundColor: isDarkMode ? '#0f172a' : '#f8fafc',
           paddingTop: Platform.OS === 'android' ? Math.max(insets.top, 24) : insets.top,
+          paddingBottom: Platform.OS === 'android' ? Math.max(insets.bottom, 36) : insets.bottom,
         }}
       >
         {/* Top Header */}
@@ -145,7 +147,7 @@ export default function ChangeShelterModal({
           style={{ flex: 1 }}
           contentContainerStyle={{
             padding: 16,
-            paddingBottom: Math.max(insets.bottom, 24) + 40,
+            paddingBottom: 24,
           }}
         >
           {/* Current Shelter Card with Overflow Choice */}
@@ -288,9 +290,11 @@ export default function ChangeShelterModal({
                 {/* Switch Destination Button */}
                 <TouchableOpacity
                   onPress={() => onSelectShelter?.(shelter)}
+                  disabled={isSubmitting}
                   activeOpacity={0.8}
                   style={{
                     backgroundColor: hasFreeSlots ? '#0284c7' : (isDarkMode ? '#334155' : '#cbd5e1'),
+                    opacity: isSubmitting ? 0.6 : 1,
                     borderRadius: 10,
                     paddingVertical: 10,
                     alignItems: 'center',
@@ -301,7 +305,7 @@ export default function ChangeShelterModal({
                 >
                   <Navigation size={15} color="#ffffff" />
                   <Text style={{ fontSize: 13, fontWeight: '800', color: '#ffffff' }}>
-                    Divert Route to This Center
+                    {isSubmitting ? 'Diverting Route...' : 'Divert Route to This Center'}
                   </Text>
                   <ArrowRight size={15} color="#ffffff" />
                 </TouchableOpacity>

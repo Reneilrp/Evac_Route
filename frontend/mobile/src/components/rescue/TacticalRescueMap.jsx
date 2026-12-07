@@ -37,10 +37,16 @@ import {
   getHaversineDistanceMeters,
 } from '../../utils/tacticalRescueRouter';
 
+const MAPBOX_TOKEN =
+  MAPBOX_PUBLIC_TOKEN ||
+  Constants.expoConfig?.extra?.mapboxToken ||
+  process.env.EXPO_PUBLIC_MAPBOX_TOKEN ||
+  '';
+
 // Ensure token is set immediately
-if (MAPBOX_PUBLIC_TOKEN) {
+if (MAPBOX_TOKEN) {
   try {
-    Mapbox.setAccessToken(MAPBOX_PUBLIC_TOKEN);
+    Mapbox.setAccessToken(MAPBOX_TOKEN);
   } catch (_e) {
     // Ignore in Expo Go
   }
@@ -106,9 +112,9 @@ export default function TacticalRescueMap({
   const activeTargetLabel = navTargetMode === 'shelter' ? shelterName : victimName;
 
   useEffect(() => {
-    if (MAPBOX_PUBLIC_TOKEN) {
+    if (MAPBOX_TOKEN) {
       try {
-        Mapbox.setAccessToken(MAPBOX_PUBLIC_TOKEN);
+        Mapbox.setAccessToken(MAPBOX_TOKEN);
       } catch (e) {
         console.warn('[TacticalRescueMap] Failed to set Mapbox token:', e);
       }
@@ -138,7 +144,7 @@ export default function TacticalRescueMap({
       const result = await fetchTacticalRescueRoute(
         rescuerLngLat,
         activeTargetLngLat,
-        MAPBOX_PUBLIC_TOKEN,
+        MAPBOX_TOKEN,
         rescuerProfile,
         hazards
       );

@@ -324,4 +324,27 @@ class IncidentValidationAndHazardTest extends TestCase
         ]);
         $this->assertEquals($shelterNew->id, $mission->fresh()->target_shelter_id);
     }
+
+    public function test_non_numeric_mission_id_returns_404_instead_of_server_error()
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        Sanctum::actingAs($admin);
+
+        $shelter = Shelter::create([
+            'name' => 'Alternative Open Shelter',
+            'barangay' => 'Baliwasan',
+            'latitude' => 6.9180,
+            'longitude' => 122.0690,
+            'type' => 'primary',
+            'max_capacity' => 200,
+            'current_occupancy' => 0,
+            'status' => 'open',
+        ]);
+
+        $response = $this->patchJson('/api/rescue/missions/sim-mission-mendoza', [
+            'target_shelter_id' => $shelter->id,
+        ]);
+
+        $response->assertStatus(404);
+    }
 }

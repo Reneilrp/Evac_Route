@@ -390,6 +390,41 @@ export function getOfflineEdges() {
 }
 
 /**
+ * Loads cached SQLite road network nodes and edges into an in-memory A* lookup graph.
+ * Returns null if the graph is empty or unavailable.
+ */
+export function loadInMemoryRoadGraph() {
+  const dbNodes = getOfflineNodes();
+  const dbEdges = getOfflineEdges();
+  if (!dbNodes.length || !dbEdges.length) return null;
+
+  const nodesMap = {};
+  for (const n of dbNodes) {
+    nodesMap[n.id] = { id: n.id, lat: parseFloat(n.lat), lng: parseFloat(n.lng) };
+  }
+
+  const edgesBySource = {};
+  for (const e of dbEdges) {
+    if (!edgesBySource[e.source_node]) {
+      edgesBySource[e.source_node] = [];
+    }
+    try {
+      edgesBySource[e.source_node].push({
+        target_node: e.target_node,
+        distance: parseFloat(e.distance),
+        geometry: typeof e.geometry === 'string' ? JSON.parse(e.geometry) : e.geometry,
+        flood_susceptibility: e.flood_susceptibility || 'none',
+        min_elevation_meters: parseFloat(e.min_elevation_meters || 0),
+      });
+    } catch (_err) {
+      // Skip malformed edge geometry
+    }
+  }
+
+  return { nodesMap, edgesBySource };
+}
+
+/**
  * Dynamically syncs the road network graph from the backend API.
  * Replaces the static seed with live server data including edge statuses (open/blocked/danger).
  * Called on app start when network is available.

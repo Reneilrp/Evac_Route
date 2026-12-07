@@ -113,6 +113,11 @@ export default function LogDonationModal({
     }
   };
 
+  const FormWrapper = inline ? View : ScrollView;
+  const formWrapperProps = inline
+    ? { style: { padding: 16 } }
+    : { contentContainerStyle: { padding: 16 }, keyboardShouldPersistTaps: 'handled' };
+
   const cardBody = (
     <View style={inline ? modalStyles.inlineCard : modalStyles.card}>
       {/* Header */}
@@ -153,10 +158,7 @@ export default function LogDonationModal({
               </TouchableOpacity>
             </View>
           ) : (
-            <ScrollView
-              contentContainerStyle={{ padding: 16 }}
-              keyboardShouldPersistTaps="handled"
-            >
+            <FormWrapper {...formWrapperProps}>
               <Text style={modalStyles.formNotice}>
                 Log hot food, water, or dry supplies dropped off directly by citizens, local bakeries, or NGOs.
               </Text>
@@ -288,7 +290,7 @@ export default function LogDonationModal({
                   </>
                 )}
               </TouchableOpacity>
-            </ScrollView>
+            </FormWrapper>
           )}
     </View>
   );

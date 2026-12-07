@@ -29,16 +29,26 @@ export default function EvacMapHeaderBar({
   return (
     <>
       {/* ─── Unified Floating Pill Header Bar (Option A) ─── */}
-      <View style={{
-        position: 'absolute',
-        top: Math.max(insets.top + 8, 48),
-        left: 16,
-        right: 16,
-        zIndex: 48,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-      }}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={{
+          position: 'absolute',
+          top: Math.max(insets.top + 4, 44),
+          left: 0,
+          right: 0,
+          zIndex: 48,
+        }}
+        contentContainerStyle={{
+          flexGrow: 1,
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          paddingHorizontal: 12,
+          paddingVertical: 4,
+          gap: 6,
+        }}
+      >
         {/* Left Side: Explicit Live Emergency Status Pill */}
         <TouchableOpacity
           onPress={() => {
@@ -51,8 +61,9 @@ export default function EvacMapHeaderBar({
           style={{
             flexDirection: 'row',
             alignItems: 'center',
+            flexShrink: 0,
             backgroundColor: isHighContrast ? '#000000' : (isDarkMode ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.96)'),
-            paddingHorizontal: 10,
+            paddingHorizontal: 8,
             paddingVertical: hazards.length > 0 ? 5 : 8,
             borderRadius: 20,
             borderWidth: 1,
@@ -62,7 +73,7 @@ export default function EvacMapHeaderBar({
             shadowOffset: { width: 0, height: 2 },
             shadowOpacity: isDarkMode ? 0.3 : 0.1,
             shadowRadius: 4,
-            gap: 5,
+            gap: 4,
           }}
         >
           {hazards.length > 0 ? (
@@ -99,7 +110,7 @@ export default function EvacMapHeaderBar({
         </TouchableOpacity>
 
         {/* Right Side: Dual Dropdown Selector Pills (Disasters & Places) + 1-Tap 911 */}
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 }}>
           {onOpen911Modal && (
             <TouchableOpacity
               onPress={() => {
@@ -110,16 +121,16 @@ export default function EvacMapHeaderBar({
                 flexDirection: 'row',
                 alignItems: 'center',
                 backgroundColor: '#dc2626',
-                paddingHorizontal: 9,
+                paddingHorizontal: 8,
                 paddingVertical: 8,
                 borderRadius: 20,
                 elevation: 6,
-                gap: 4,
+                gap: 3,
               }}
               accessibilityLabel="Open Emergency 911 Hotlines"
             >
-              <Phone size={13} color="#ffffff" />
-              <Text style={{ color: '#ffffff', fontSize: 11, fontWeight: '900' }}>911</Text>
+              <Phone size={12} color="#ffffff" />
+              <Text style={{ color: '#ffffff', fontSize: 10.5, fontWeight: '900' }}>911</Text>
             </TouchableOpacity>
           )}
 
@@ -136,7 +147,7 @@ export default function EvacMapHeaderBar({
               flexDirection: 'row',
               alignItems: 'center',
               backgroundColor: selectedDisasterFilter !== 'all' ? '#0284c7' : (isHighContrast ? '#000000' : (isDarkMode ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.96)')),
-              paddingHorizontal: 10,
+              paddingHorizontal: 8,
               paddingVertical: 8,
               borderRadius: 20,
               borderWidth: 1,
@@ -146,10 +157,10 @@ export default function EvacMapHeaderBar({
               shadowOffset: { width: 0, height: 2 },
               shadowOpacity: isDarkMode ? 0.3 : 0.1,
               shadowRadius: 4,
-              gap: 5,
+              gap: 4,
             }}
           >
-            <Text style={{ fontSize: 12 }}>
+            <Text style={{ fontSize: 11.5 }}>
               {selectedDisasterFilter === 'flood' ? '🌊' :
                selectedDisasterFilter === 'fire' ? '🚒' :
                selectedDisasterFilter === 'earthquake' ? '🌋' :
@@ -158,7 +169,7 @@ export default function EvacMapHeaderBar({
             </Text>
             <Text style={{
               color: selectedDisasterFilter !== 'all' ? '#ffffff' : (isHighContrast ? '#FFFF00' : colors.textPrimary),
-              fontSize: 11,
+              fontSize: 10.5,
               fontWeight: 'bold'
             }}>
               {selectedDisasterFilter === 'flood' ? 'Flood' :
@@ -167,7 +178,7 @@ export default function EvacMapHeaderBar({
                selectedDisasterFilter === 'siege' ? 'Siege' :
                selectedDisasterFilter === 'chemical' ? 'Chem' : 'Disasters'}
             </Text>
-            <ChevronDown size={13} color={selectedDisasterFilter !== 'all' ? '#ffffff' : colors.primary} style={{ transform: [{ rotate: isDisasterFilterExpanded ? '180deg' : '0deg' }] }} />
+            <ChevronDown size={12} color={selectedDisasterFilter !== 'all' ? '#ffffff' : colors.primary} style={{ transform: [{ rotate: isDisasterFilterExpanded ? '180deg' : '0deg' }] }} />
           </TouchableOpacity>
 
           {/* Place Category Dropdown Pill */}
@@ -183,7 +194,7 @@ export default function EvacMapHeaderBar({
               flexDirection: 'row',
               alignItems: 'center',
               backgroundColor: selectedCategoryFilter !== 'all' ? colors.primary : (isHighContrast ? '#000000' : (isDarkMode ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.96)')),
-              paddingHorizontal: 10,
+              paddingHorizontal: 8,
               paddingVertical: 8,
               borderRadius: 20,
               borderWidth: 1,
@@ -193,10 +204,10 @@ export default function EvacMapHeaderBar({
               shadowOffset: { width: 0, height: 2 },
               shadowOpacity: isDarkMode ? 0.3 : 0.1,
               shadowRadius: 4,
-              gap: 5,
+              gap: 4,
             }}
           >
-            <Text style={{ fontSize: 12 }}>
+            <Text style={{ fontSize: 11.5 }}>
               {selectedCategoryFilter === 'shelter' ? '🏠' :
                selectedCategoryFilter === 'safe_zone' ? '🛡️' :
                selectedCategoryFilter === 'assembly_point' ? '🚩' :
@@ -204,7 +215,7 @@ export default function EvacMapHeaderBar({
             </Text>
             <Text style={{
               color: selectedCategoryFilter !== 'all' ? '#ffffff' : (isHighContrast ? '#FFFF00' : colors.textPrimary),
-              fontSize: 11,
+              fontSize: 10.5,
               fontWeight: 'bold'
             }}>
               {selectedCategoryFilter === 'shelter' ? 'Shelters' :
@@ -212,10 +223,10 @@ export default function EvacMapHeaderBar({
                selectedCategoryFilter === 'assembly_point' ? 'Assembly' :
                selectedCategoryFilter === 'security' ? 'Police' : 'Places'}
             </Text>
-            <ChevronDown size={13} color={selectedCategoryFilter !== 'all' ? '#ffffff' : colors.primary} style={{ transform: [{ rotate: isFilterExpanded ? '180deg' : '0deg' }] }} />
+            <ChevronDown size={12} color={selectedCategoryFilter !== 'all' ? '#ffffff' : colors.primary} style={{ transform: [{ rotate: isFilterExpanded ? '180deg' : '0deg' }] }} />
           </TouchableOpacity>
         </View>
-      </View>
+      </ScrollView>
 
       {/* ─── Tap-Outside Dismiss Backdrop for Open Dropdowns & Overlays ─── */}
       {(isDisasterFilterExpanded || isFilterExpanded || showSituationBrief || isStyleMenuOpen) && (

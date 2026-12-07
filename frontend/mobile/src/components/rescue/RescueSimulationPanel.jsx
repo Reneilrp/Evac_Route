@@ -23,6 +23,7 @@ export default function RescueSimulationPanel({
   simulationStep,
   safeVibrate,
   insets,
+  bottomDockHeight = 0,
   styles,
 }) {
   return (
@@ -136,7 +137,9 @@ export default function RescueSimulationPanel({
           style={[
             styles.simProgressPillAnchor,
             {
-              bottom: (activeMission ? 174 : 114) + Math.max(insets.bottom, 14),
+              bottom: bottomDockHeight > 0
+                ? bottomDockHeight + 10
+                : (activeMission ? 215 : 114) + Math.max(insets.bottom, 14),
             },
           ]}
           pointerEvents="box-none"

@@ -365,9 +365,11 @@ export default function RescueDuty({ navigation }) {
           <View style={styles.iconCircle}>
             <LifeBuoy color={colors.white} size={20} />
           </View>
-          <View>
-            <Text style={styles.headerTitle}>{user?.name || 'FIELD RESCUER'}</Text>
-            <Text style={styles.headerSubtitle}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.headerTitle} numberOfLines={1} ellipsizeMode="tail">
+              {user?.name || 'FIELD RESCUER'}
+            </Text>
+            <Text style={styles.headerSubtitle} numberOfLines={2} ellipsizeMode="tail">
               {assignedUnit
                 ? `${assignedUnit.name} (${assignedUnit.call_sign}) • ${rescuerRoleTitle}`
                 : rescuerRoleTitle}

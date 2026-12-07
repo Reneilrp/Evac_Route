@@ -72,11 +72,22 @@ import {
   getRescuerCapabilityProfile,
   getHaversineDistanceMeters,
 } from '../../utils/tacticalRescueRouter';
+import {
+  initDb,
+  syncRoadNetworkFromApi,
+  loadInMemoryRoadGraph,
+} from '../../services/offlineDb';
+
+const MAPBOX_TOKEN =
+  MAPBOX_PUBLIC_TOKEN ||
+  Constants.expoConfig?.extra?.mapboxToken ||
+  process.env.EXPO_PUBLIC_MAPBOX_TOKEN ||
+  '';
 
 // Ensure Mapbox access token is set immediately
-if (MAPBOX_PUBLIC_TOKEN) {
+if (MAPBOX_TOKEN) {
   try {
-    Mapbox.setAccessToken(MAPBOX_PUBLIC_TOKEN);
+    Mapbox.setAccessToken(MAPBOX_TOKEN);
   } catch (_e) {
     // Ignore in Expo Go
   }
@@ -112,16 +123,36 @@ export default function RescueMap({ navigation, route }) {
   const styles = useThemedStyles(getStyles);
   const cameraRef = useRef(null);
 
-  // Initialize Mapbox token
+  // Initialize Mapbox token & local road graph cache
+  const preloadedGraphRef = useRef(null);
   useEffect(() => {
-    if (MAPBOX_PUBLIC_TOKEN) {
+    if (MAPBOX_TOKEN) {
       try {
-        Mapbox.setAccessToken(MAPBOX_PUBLIC_TOKEN);
+        Mapbox.setAccessToken(MAPBOX_TOKEN);
       } catch (e) {
         console.warn('[RescueMapScreen] Failed to set Mapbox token:', e);
       }
     }
+    initDb();
+    const graph = loadInMemoryRoadGraph();
+    if (graph) preloadedGraphRef.current = graph;
   }, []);
+
+  // Sync road network graph for offline/fallback A* street routing
+  const { data: roadNetworkData } = useQuery({
+    queryKey: ['road-network'],
+    queryFn: () => api.get('/road-network').then((res) => res.data),
+    staleTime: 5 * 60 * 1000,
+    retry: 1,
+  });
+
+  useEffect(() => {
+    if (roadNetworkData && roadNetworkData.nodes?.length > 0) {
+      syncRoadNetworkFromApi(roadNetworkData);
+      const graph = loadInMemoryRoadGraph();
+      if (graph) preloadedGraphRef.current = graph;
+    }
+  }, [roadNetworkData]);
 
   // 1. Fetch Active Missions
   const {
@@ -193,29 +224,33 @@ export default function RescueMap({ navigation, route }) {
   }, [availableMissions, selectedMissionId, missionParamId, assignedUnit, user?.assigned_rescue_unit_id, user?.role]);
 
   const shelters = useMemo(() => sheltersData ?? [], [sheltersData]);
+  const [demoShelterOverride, setDemoShelterOverride] = useState(null);
 
   // Fallback demo mission for presentation/simulation mode if no live mission is assigned
-  const DEMO_MISSION_FALLBACK = useMemo(() => ({
-    id: 'demo-sim-mendoza',
-    victim_name: 'Mendoza Family (Distress)',
-    headcount: 4,
-    barangay: 'Baliwasan Coastal',
-    special_needs: 'Elderly with wheelchair, Infant (6 mos)',
-    situation_description: 'Rising floodwater reached 1.2m on ground floor. Trapped on rooftop with low battery.',
-    victim_latitude: ZAMBOANGA_VICTIM_DEFAULT[1],
-    victim_longitude: ZAMBOANGA_VICTIM_DEFAULT[0],
-    status: 'dispatched',
-    target_shelter_id: shelters[0]?.id || 1,
-    target_shelter: shelters[0] || {
+  const DEMO_MISSION_FALLBACK = useMemo(() => {
+    const resolvedDemoShelter = demoShelterOverride || shelters[0] || {
       id: 1,
       name: 'Baliwasan Gym Evacuation Center',
       latitude: ZAMBOANGA_SHELTER_DEFAULT[1],
       longitude: ZAMBOANGA_SHELTER_DEFAULT[0],
-    },
-    incident: {
-      hazard_type: 'flood',
-    },
-  }), [shelters]);
+    };
+    return {
+      id: 'demo-sim-mendoza',
+      victim_name: 'Mendoza Family (Distress)',
+      headcount: 4,
+      barangay: 'Baliwasan Coastal',
+      special_needs: 'Elderly with wheelchair, Infant (6 mos)',
+      situation_description: 'Rising floodwater reached 1.2m on ground floor. Trapped on rooftop with low battery.',
+      victim_latitude: ZAMBOANGA_VICTIM_DEFAULT[1],
+      victim_longitude: ZAMBOANGA_VICTIM_DEFAULT[0],
+      status: 'dispatched',
+      target_shelter_id: resolvedDemoShelter.id || 1,
+      target_shelter: resolvedDemoShelter,
+      incident: {
+        hazard_type: 'flood',
+      },
+    };
+  }, [shelters, demoShelterOverride]);
 
   // Simulation store state & actions
   const isSimulationActive = useRescueSimulationStore((state) => state.isSimulationActive);
@@ -494,8 +529,11 @@ export default function RescueMap({ navigation, route }) {
       }
       if (newShelter) {
         const newCoords = [Number(newShelter.longitude), Number(newShelter.latitude)];
-        computeRoute(activeRescuerLocation, newCoords);
+        lastComputedRouteKeyRef.current = '';
+        traveledDistanceRef.current = 0;
+        computeRoute(activeRescuerLocation, newCoords, activeRoadblocks, true);
       }
+      setHasAcknowledgedOverflow(false);
       setShowChangeShelterModal(false);
       safeVibrate([0, 100, 50, 100]);
       Alert.alert(
@@ -509,26 +547,41 @@ export default function RescueMap({ navigation, route }) {
   });
 
   const handleSelectNewShelter = (selectedShelter) => {
-    if (activeMission?.id) {
+    if (!selectedShelter) return;
+    const missionId = activeMission?.id;
+    const isRealNumericMissionId =
+      missionId !== undefined && missionId !== null && /^\d+$/.test(String(missionId));
+
+    if (isRealNumericMissionId) {
       changeShelterMutation.mutate({
-        missionId: activeMission.id,
+        missionId: Number(missionId),
         shelterId: selectedShelter.id,
       });
-    } else if (isSimulationActive) {
-      updateTargetShelter(selectedShelter);
-      const newCoords = [Number(selectedShelter.longitude), Number(selectedShelter.latitude)];
-      computeRoute(activeRescuerLocation, newCoords);
-      setShowChangeShelterModal(false);
-      safeVibrate([0, 100, 50, 100]);
-      Alert.alert(
-        '🔁 Destination Diverted',
-        `Turn-by-turn navigation re-routed directly to ${selectedShelter?.name || 'New Evacuation Center'}.`
-      );
+      return;
     }
+
+    if (isSimulationActive) {
+      updateTargetShelter(selectedShelter);
+    } else {
+      setDemoShelterOverride(selectedShelter);
+    }
+
+    const newCoords = [Number(selectedShelter.longitude), Number(selectedShelter.latitude)];
+    lastComputedRouteKeyRef.current = '';
+    traveledDistanceRef.current = 0;
+    setHasAcknowledgedOverflow(false);
+    computeRoute(activeRescuerLocation, newCoords, activeRoadblocks, true);
+    setShowChangeShelterModal(false);
+    safeVibrate([0, 100, 50, 100]);
+    Alert.alert(
+      '🔁 Destination Diverted',
+      `Turn-by-turn navigation re-routed directly to ${selectedShelter?.name || 'New Evacuation Center'}.`
+    );
   };
 
   // Route calculation state
   const [routeData, setRouteData] = useState(null);
+  const [bottomDockHeight, setBottomDockHeight] = useState(0);
   const [activePolylineCoords, setActivePolylineCoords] = useState(null);
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [isLoadingRoute, setIsLoadingRoute] = useState(false);
@@ -669,11 +722,12 @@ export default function RescueMap({ navigation, route }) {
   const hasInitializedNavCameraRef = useRef(false);
 
   // Compute Route to Active Target whenever Target Coords, Mode, or Roadblocks change
-  const computeRoute = useCallback(async (start, end, customRoadblocks = activeRoadblocks) => {
+  const computeRoute = useCallback(async (start, end, customRoadblocks = activeRoadblocks, forceRetry = false) => {
     if (!start || !end) return;
 
     const routeKey = `${start[0].toFixed(5)},${start[1].toFixed(5)}->${end[0].toFixed(5)},${end[1].toFixed(5)}_rb:${(customRoadblocks || []).map(r => r.id).join('-')}`;
-    if (routeKey === lastComputedRouteKeyRef.current && routeDataRef.current) {
+    const isUsingFallback = !!routeDataRef.current?.tacticalTelemetry?.isFallback;
+    if (!forceRetry && !isUsingFallback && routeKey === lastComputedRouteKeyRef.current && routeDataRef.current) {
       return;
     }
 
@@ -682,13 +736,14 @@ export default function RescueMap({ navigation, route }) {
       const result = await fetchTacticalRescueRoute(
         start,
         end,
-        MAPBOX_PUBLIC_TOKEN,
+        MAPBOX_TOKEN,
         rescuerProfile,
         activeHazards,
-        customRoadblocks
+        customRoadblocks,
+        preloadedGraphRef.current
       );
       if (result && result.coordinates?.length > 0) {
-        lastComputedRouteKeyRef.current = routeKey;
+        lastComputedRouteKeyRef.current = result.tacticalTelemetry?.isFallback ? '' : routeKey;
         setRouteData(result);
         setActivePolylineCoords(result.coordinates);
         setCurrentStepIndex(0);
@@ -1598,8 +1653,8 @@ export default function RescueMap({ navigation, route }) {
           </Mapbox.PointAnnotation>
         )}
 
-        {/* 1. Victim SOS Distress Pin */}
-        {activeMission && victimLngLat && (
+        {/* 1. Victim SOS Distress Pin (hidden during transport phase once victim is aboard) */}
+        {activeMission && !isTransportPhase && victimLngLat && (
           <Mapbox.PointAnnotation
             key="victim-marker"
             id="victim-marker"
@@ -1640,36 +1695,50 @@ export default function RescueMap({ navigation, route }) {
           </Mapbox.PointAnnotation>
         )}
 
-        {/* 3. Rescuer Live Location Pin (Tactical Callsign Pill) */}
+        {/* 3. Rescuer Live Location Pin (Tactical Callsign Pill anchored above route line) */}
         {activeRescuerLocation && (
           <Mapbox.PointAnnotation
             key="rescuer-vehicle-marker"
             id="rescuer-vehicle-marker"
             coordinate={activeRescuerLocation}
+            anchor={{ x: 0.5, y: 0.88 }}
           >
-            <View
-              style={[
-                styles.rescuerCallout,
-                {
-                  borderColor: rescuerProfile?.isWaterCraft ? '#38bdf8' : '#10b981',
-                },
-              ]}
-            >
+            <View style={{ alignItems: 'center' }}>
               <View
                 style={[
-                  styles.rescuerStatusDot,
-                  { backgroundColor: rescuerProfile?.isWaterCraft ? '#38bdf8' : '#22c55e' },
+                  styles.rescuerCallout,
+                  {
+                    borderColor: rescuerProfile?.isWaterCraft ? '#38bdf8' : '#10b981',
+                  },
                 ]}
-              />
-              <Text
-                style={[
-                  styles.rescuerCalloutText,
-                  { color: rescuerProfile?.isWaterCraft ? '#38bdf8' : '#34d399' },
-                ]}
-                numberOfLines={1}
               >
-                {assignedUnit?.call_sign || (rescuerProfile?.isWaterCraft ? 'RUBBER BOAT-1' : 'QRT DELTA-3')}
-              </Text>
+                <View
+                  style={[
+                    styles.rescuerStatusDot,
+                    { backgroundColor: rescuerProfile?.isWaterCraft ? '#38bdf8' : '#22c55e' },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.rescuerCalloutText,
+                    { color: rescuerProfile?.isWaterCraft ? '#38bdf8' : '#34d399' },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {assignedUnit?.call_sign || (rescuerProfile?.isWaterCraft ? 'RUBBER BOAT-1' : 'QRT DELTA-3')}
+                </Text>
+              </View>
+              <View
+                style={{
+                  width: 12,
+                  height: 12,
+                  borderRadius: 6,
+                  marginTop: 4,
+                  backgroundColor: rescuerProfile?.isWaterCraft ? '#38bdf8' : '#10b981',
+                  borderWidth: 2,
+                  borderColor: '#ffffff',
+                }}
+              />
             </View>
           </Mapbox.PointAnnotation>
         )}
@@ -1760,6 +1829,12 @@ export default function RescueMap({ navigation, route }) {
         isDarkMode={isDarkMode}
         colors={colors}
         refetchMissions={refetchMissions}
+        onRefreshRoute={() => {
+          if (activeRescuerLocation && activeTargetLngLat) {
+            lastComputedRouteKeyRef.current = '';
+            computeRoute(activeRescuerLocation, activeTargetLngLat, activeRoadblocks, true);
+          }
+        }}
         currentStep={currentStep}
         getTurnIcon={getTurnIcon}
         activeTargetName={activeTargetName}
@@ -1843,6 +1918,7 @@ export default function RescueMap({ navigation, route }) {
         simulationStep={simulationStep}
         safeVibrate={safeVibrate}
         insets={insets}
+        bottomDockHeight={bottomDockHeight}
         styles={styles}
       />
 
@@ -1876,6 +1952,7 @@ export default function RescueMap({ navigation, route }) {
         insets={insets}
         colors={colors}
         styles={styles}
+        onDockLayout={(e) => setBottomDockHeight(e.nativeEvent.layout.height)}
       />
 
       {/* ─── MODAL: 20-METER VICTIM ARRIVAL CONFIRMATION ─── */}
@@ -1922,6 +1999,7 @@ export default function RescueMap({ navigation, route }) {
           setHasAcknowledgedOverflow(true);
           setShowChangeShelterModal(false);
         }}
+        isSubmitting={changeShelterMutation.isPending}
         isDarkMode={isDarkMode}
       />
 

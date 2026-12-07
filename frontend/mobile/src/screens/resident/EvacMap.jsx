@@ -37,8 +37,7 @@ import {
   syncRoadNetworkFromApi,
   getOfflineShelters,
   getOfflineHazardsExtended,
-  getOfflineNodes,
-  getOfflineEdges,
+  loadInMemoryRoadGraph,
   getCacheSyncStatus,
   getDistanceMeters,
 } from '../../services/offlineDb';
@@ -88,8 +87,8 @@ export default function EvacMap({ navigation, route }) {
   const { colors, isDarkMode } = useTheme();
   const styles = useThemedStyles(getStyles);
   const insets = useSafeAreaInsets();
-  const bottomDockClearance = Math.max(insets.bottom + 68, 92);
-  const SHEET_COLLAPSED = Math.max(240, 145 + bottomDockClearance);
+  const bottomDockClearance = Math.max(insets.bottom + 94, 108);
+  const SHEET_COLLAPSED = Math.max(304, 198 + bottomDockClearance);
   const SHEET_EXPANDED = Math.min(Math.round(SCREEN_HEIGHT * 0.68), 540);
   const queryClient = useQueryClient();
   const [location, setLocation] = useState(null);
@@ -247,6 +246,9 @@ export default function EvacMap({ navigation, route }) {
   }, [SHEET_EXPANDED, SHEET_COLLAPSED]);
 
   // Keep sheet heights in sync if dimensions or safe insets update
+  const sheetBoundsRef = useRef({ collapsed: SHEET_COLLAPSED, expanded: SHEET_EXPANDED, toggle: toggleSheet });
+  sheetBoundsRef.current = { collapsed: SHEET_COLLAPSED, expanded: SHEET_EXPANDED, toggle: toggleSheet };
+
   useEffect(() => {
     const target = isSheetExpandedRef.current ? SHEET_EXPANDED : SHEET_COLLAPSED;
     currentSheetHeightRef.current = target;
@@ -296,15 +298,17 @@ export default function EvacMap({ navigation, route }) {
         startSheetHeightRef.current = currentSheetHeightRef.current;
       },
       onPanResponderMove: (_, gestureState) => {
+        const { collapsed, expanded } = sheetBoundsRef.current;
         const newHeight = startSheetHeightRef.current - gestureState.dy;
-        const clampedHeight = Math.max(SHEET_COLLAPSED, Math.min(SHEET_EXPANDED, newHeight));
+        const clampedHeight = Math.max(collapsed, Math.min(expanded, newHeight));
         sheetHeightRef.current.setValue(clampedHeight);
         currentSheetHeightRef.current = clampedHeight;
       },
       onPanResponderRelease: (_, gestureState) => {
+        const { collapsed, expanded, toggle } = sheetBoundsRef.current;
         // Quick tap detection on handle
         if (Math.abs(gestureState.dy) < 6 && Math.abs(gestureState.dx) < 6) {
-          toggleSheet();
+          toggle();
           return;
         }
 
@@ -314,11 +318,11 @@ export default function EvacMap({ navigation, route }) {
         } else if (gestureState.vy > 0.4) {
           shouldExpand = false;
         } else {
-          const midpoint = (SHEET_COLLAPSED + SHEET_EXPANDED) / 2;
+          const midpoint = (collapsed + expanded) / 2;
           shouldExpand = currentSheetHeightRef.current > midpoint;
         }
 
-        toggleSheet(shouldExpand);
+        toggle(shouldExpand);
       },
     })
   ).current;
@@ -336,31 +340,12 @@ export default function EvacMap({ navigation, route }) {
       }, 0);
 
       // Load road graph data from database
-      const dbNodes = getOfflineNodes();
-      const dbEdges = getOfflineEdges();
-
-      // Convert nodes list to maps
-      const nodesMap = {};
-      for (const n of dbNodes) {
-        nodesMap[n.id] = { id: n.id, lat: parseFloat(n.lat), lng: parseFloat(n.lng) };
+      const graph = loadInMemoryRoadGraph();
+      if (graph) {
+        setTimeout(() => {
+          setPreloadedGraph(graph);
+        }, 0);
       }
-
-      // Convert edges list to adjacency list by source_node
-      const edgesBySource = {};
-      for (const e of dbEdges) {
-        if (!edgesBySource[e.source_node]) {
-          edgesBySource[e.source_node] = [];
-        }
-        edgesBySource[e.source_node].push({
-          target_node: e.target_node,
-          distance: parseFloat(e.distance),
-          geometry: JSON.parse(e.geometry) // Pre-parse geometry to avoid parsing it inside A* loop
-        });
-      }
-
-      setTimeout(() => {
-        setPreloadedGraph({ nodesMap, edgesBySource });
-      }, 0);
     } catch (e) {
       console.warn('Could not read SQLite database cache on startup:', e);
     }
@@ -406,24 +391,10 @@ export default function EvacMap({ navigation, route }) {
     if (roadNetworkData && roadNetworkData.nodes?.length > 0) {
       syncRoadNetworkFromApi(roadNetworkData);
       try {
-        const dbNodes = getOfflineNodes();
-        const dbEdges = getOfflineEdges();
-        const nodesMap = {};
-        for (const n of dbNodes) {
-          nodesMap[n.id] = { id: n.id, lat: parseFloat(n.lat), lng: parseFloat(n.lng) };
-        }
-        const edgesBySource = {};
-        for (const e of dbEdges) {
-          if (!edgesBySource[e.source_node]) edgesBySource[e.source_node] = [];
-          edgesBySource[e.source_node].push({
-            target_node: e.target_node,
-            distance: parseFloat(e.distance),
-            geometry: JSON.parse(e.geometry),
-          });
-        }
+        const graph = loadInMemoryRoadGraph();
         setTimeout(() => {
           setCacheSyncStatus(getCacheSyncStatus());
-          setPreloadedGraph({ nodesMap, edgesBySource });
+          if (graph) setPreloadedGraph(graph);
         }, 0);
       } catch (e) {
         console.warn('Graph reload after network sync failed:', e);

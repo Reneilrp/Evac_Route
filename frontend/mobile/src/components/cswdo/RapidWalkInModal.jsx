@@ -89,6 +89,11 @@ export default function RapidWalkInModal({
     }
   };
 
+  const FormWrapper = inline ? View : ScrollView;
+  const formWrapperProps = inline
+    ? { style: { padding: 16 } }
+    : { contentContainerStyle: { padding: 16 }, keyboardShouldPersistTaps: 'handled' };
+
   const cardBody = (
     <View style={inline ? modalStyles.inlineCard : modalStyles.card}>
       {/* Header */}
@@ -136,10 +141,7 @@ export default function RapidWalkInModal({
             </View>
           ) : (
             /* Form View */
-            <ScrollView
-              contentContainerStyle={{ padding: 16 }}
-              keyboardShouldPersistTaps="handled"
-            >
+            <FormWrapper {...formWrapperProps}>
               <Text style={modalStyles.formNotice}>
                 Use for victims with dead phone batteries, no smartphones, or unregistered citizens.
               </Text>
@@ -249,7 +251,7 @@ export default function RapidWalkInModal({
                   </>
                 )}
               </TouchableOpacity>
-            </ScrollView>
+            </FormWrapper>
           )}
     </View>
   );
@@ -418,6 +420,7 @@ const modalStyles = StyleSheet.create({
   submitBtn: {
     backgroundColor: '#2563eb',
     paddingVertical: 14,
+    paddingHorizontal: 14,
     borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
@@ -429,6 +432,8 @@ const modalStyles = StyleSheet.create({
     color: '#ffffff',
     fontSize: 14,
     fontWeight: 'bold',
+    flexShrink: 1,
+    textAlign: 'center',
   },
   voucherSuccessBox: {
     padding: 24,

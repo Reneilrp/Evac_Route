@@ -30,7 +30,7 @@ export default function VictimArrivalModal({
             <AlertTriangle size={32} color="#ffffff" />
           </View>
 
-          <Text style={[styles.arrivalTitle, { color: colors.textPrimary || '#ffffff' }]}>🎯 ARRIVED ON SCENE (≤ 20M)</Text>
+          <Text style={[styles.arrivalTitle, { color: colors.textPrimary || '#ffffff' }]}>🎯 ARRIVED ON SCENE (≤{'\u00A0'}20M)</Text>
           <Text style={[styles.arrivalSubtitle, { color: colors.textSecondary || '#94a3b8' }]}>
             Automated proximity geofence detected you are within 20 meters of{' '}
             <Text style={{ fontWeight: '700', color: colors.white || '#ffffff' }}>
@@ -55,7 +55,7 @@ export default function VictimArrivalModal({
             style={styles.modalActionPrimaryBtn}
             onPress={onConfirmAction}
           >
-            <Shield size={18} color={colors.white || '#ffffff'} />
+            <Shield size={18} color={colors.white || '#ffffff'} style={{ flexShrink: 0 }} />
             <Text style={styles.modalActionPrimaryText}>
               {isSuppressionMission 
                 ? 'MARK THREAT NEUTRALIZED (COMPLETE)' 
@@ -103,7 +103,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#dc2626',
   },
   arrivalTitle: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '900',
     textAlign: 'center',
     marginBottom: 6,
@@ -132,8 +132,10 @@ const styles = StyleSheet.create({
   },
   modalActionPrimaryBtn: {
     width: '100%',
+    minHeight: 54,
     backgroundColor: '#0284c7',
     paddingVertical: 14,
+    paddingHorizontal: 16,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
@@ -146,6 +148,8 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '900',
     letterSpacing: 0.5,
+    flexShrink: 1,
+    textAlign: 'center',
   },
   modalActionSecondaryBtn: {
     width: '100%',

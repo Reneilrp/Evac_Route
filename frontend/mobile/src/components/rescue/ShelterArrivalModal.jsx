@@ -32,7 +32,7 @@ export default function ShelterArrivalModal({
             <Building size={32} color="#ffffff" />
           </View>
 
-          <Text style={[styles.arrivalTitle, { color: colors.textPrimary || '#ffffff' }]}>🏢 ARRIVED AT EVACUATION SHELTER (≤ 20M)</Text>
+          <Text style={[styles.arrivalTitle, { color: colors.textPrimary || '#ffffff' }]}>🏢 ARRIVED AT EVACUATION SHELTER (≤{'\u00A0'}20M)</Text>
           <Text style={[styles.arrivalSubtitle, { color: colors.textSecondary || '#94a3b8' }]}>
             You have arrived at{' '}
             <Text style={{ fontWeight: '700', color: colors.white || '#ffffff' }}>
@@ -59,7 +59,7 @@ export default function ShelterArrivalModal({
             onPress={onConfirmHandover}
             disabled={isPending}
           >
-            <CheckCircle2 size={18} color={colors.white || '#ffffff'} />
+            <CheckCircle2 size={18} color={colors.white || '#ffffff'} style={{ flexShrink: 0 }} />
             <Text style={styles.modalActionPrimaryText}>
               CONFIRM CSWDO INTAKE &amp; COMPLETE MISSION
             </Text>
@@ -105,7 +105,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#0284c7',
   },
   arrivalTitle: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '900',
     textAlign: 'center',
     marginBottom: 6,
@@ -134,7 +134,9 @@ const styles = StyleSheet.create({
   },
   modalActionPrimaryBtn: {
     width: '100%',
+    minHeight: 54,
     paddingVertical: 14,
+    paddingHorizontal: 16,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
@@ -147,6 +149,8 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '900',
     letterSpacing: 0.5,
+    flexShrink: 1,
+    textAlign: 'center',
   },
   modalActionSecondaryBtn: {
     width: '100%',
