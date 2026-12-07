@@ -1,11 +1,11 @@
 {
   "appName": "EvacRoute Mobile",
-  "version": "1.4.0",
-  "versionCode": 15,
-  "versionTag": "v1.4.0",
+  "version": "1.4.1",
+  "versionCode": 16,
+  "versionTag": "v1.4.1",
   "apkFileName": "EvacRoute.apk",
-  "fileSize": "101 MB",
+  "fileSize": "102 MB",
   "minAndroid": "Android 8.0+ (Oreo)",
-  "releaseDate": "November 2026",
+  "releaseDate": "December 2026",
   "releaseChannel": "Production Stable"
 }

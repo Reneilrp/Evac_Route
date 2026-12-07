@@ -4,11 +4,28 @@
  */
 export const PATCH_NOTES_HISTORY = [
   {
+    version: '1.4.1',
+    date: 'December 2026',
+    title: 'Tactical Roadblock Routing, Rescue HUD Polish & CSWDO Intake Fixes',
+    badge: 'LATEST RELEASE',
+    badgeVariant: 'success',
+    highlights: [
+      '🚧 Enhanced Tactical Roadblock Routing: Improved rescue route recalculation and hazard corridor avoidance around active roadblocks on the CDRRMO tactical map.',
+      '🧭 Refined Rescue & Resident HUD: Cleaner top HUD layout, action bars, and arrival/shelter-switch modals for faster one-handed field operation.',
+      '📋 CSWDO Intake & Donation Alignment: Aligned walk-in intake, shelter day-pass QR scanning, and donation logging payloads with backend validation.',
+    ],
+    fixes: [
+      'Fixed ReferenceError in EarthquakeWarningModal by passing activeUserLocation reliably.',
+      'Hardened coordinate parsers across SOS, incident pinning, and QR scan flows.',
+      'Improved offline SQLite sync reliability and resolved mobile lint issues.',
+    ],
+  },
+  {
     version: '1.4.0',
     date: 'November 2026',
     title: 'CDRRMO Overhaul, Anti-Duplication QR & Adaptive Seismic Routing',
-    badge: 'LATEST RELEASE',
-    badgeVariant: 'success',
+    badge: 'STABLE',
+    badgeVariant: 'secondary',
     highlights: [
       '🛡️ Standardized IDP Terminology: Complete transition to official Internally Displaced Persons (IDP) humanitarian standards across resident profiles, check-in flows, and EOC dashboards.',
       '🏟️ Hazard-Specific Safe Zone Routing: A* pathfinding strictly disqualifies covered courts and multi-story concrete buildings during earthquakes, directing IDPs exclusively to unroofed open fields.',

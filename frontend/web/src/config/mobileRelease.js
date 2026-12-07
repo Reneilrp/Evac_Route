@@ -6,14 +6,14 @@
  * Automatically synchronized via scripts/set-mobile-version.mjs
  */
 export const MOBILE_APP_CONFIG = {
-  version: '1.4.0',
-  versionTag: 'v1.4.0',
-  versionCode: 15,
-  fileSize: '101 MB',
+  version: '1.4.1',
+  versionTag: 'v1.4.1',
+  versionCode: 16,
+  fileSize: '102 MB',
   apkFileName: 'EvacRoute.apk',
   downloadPath: '/downloads/EvacRoute.apk',
   minAndroid: 'Android 8.0+ (Oreo)',
-  releaseDate: 'November 2026',
+  releaseDate: 'December 2026',
   releaseChannel: 'Production Stable',
 };
 
