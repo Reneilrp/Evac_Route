@@ -18,6 +18,9 @@ import ProfileQR from '../screens/resident/ProfileQR';
 import Login from '../screens/auth/Login';
 import Onboarding from '../screens/auth/Onboarding';
 import ProfileSetup from '../screens/auth/ProfileSetup';
+import ForgotPassword from '../screens/auth/ForgotPassword';
+import ResetPassword from '../screens/auth/ResetPassword';
+import VerifyEmail from '../screens/auth/VerifyEmail';
 import SafeCheckIn from '../screens/resident/SafeCheckIn';
 import ReportIncident from '../screens/resident/ReportIncident';
 import EmergencyContacts from '../screens/resident/EmergencyContacts';
@@ -206,7 +209,7 @@ function SplashScreen() {
 }
 
 export default function AppNavigator() {
-  const { user, loading } = useAuth();
+  const { user, loading, promptEmailVerification } = useAuth();
   const { colors, isDarkMode } = useTheme();
   const [hasOnboarded, setHasOnboarded] = useState(null);
 
@@ -294,9 +297,21 @@ export default function AppNavigator() {
                       options={{ animation: 'slide_from_right' }}
                     />
                   </>
+                ) : promptEmailVerification && !user.email_verified_at && !user.offlineGuest ? (
+                  <Stack.Screen
+                    name="VerifyEmailOnboarding"
+                    component={VerifyEmail}
+                    initialParams={{ fromRegistration: true }}
+                    options={{ animation: 'fade' }}
+                  />
                 ) : (
                   <>
                     <Stack.Screen name="Root" component={ResidentTabs} />
+                    <Stack.Screen
+                      name="VerifyEmail"
+                      component={VerifyEmail}
+                      options={{ animation: 'slide_from_right' }}
+                    />
                     <Stack.Screen
                       name="SafeCheckIn"
                       component={SafeCheckIn}
@@ -330,6 +345,22 @@ export default function AppNavigator() {
                 <Stack.Screen
                   name="SetupProfile"
                   component={ProfileSetup}
+                  options={{
+                    headerShown: false,
+                    animation: 'slide_from_right',
+                  }}
+                />
+                <Stack.Screen
+                  name="ForgotPassword"
+                  component={ForgotPassword}
+                  options={{
+                    headerShown: false,
+                    animation: 'slide_from_right',
+                  }}
+                />
+                <Stack.Screen
+                  name="ResetPassword"
+                  component={ResetPassword}
                   options={{
                     headerShown: false,
                     animation: 'slide_from_right',

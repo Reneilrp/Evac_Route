@@ -24,6 +24,7 @@ class EnsureUserIsActive
 
             return response()->json([
                 'status' => 'error',
+                'code' => 'account_deactivated',
                 'message' => 'Your account is deactivated. Session terminated.',
             ], 403);
         }

@@ -1,6 +1,8 @@
 import { createContext, useState, useContext, useEffect, useCallback } from 'react';
 import * as SecureStore from 'expo-secure-store';
-import api from '../services/api';
+import api, { setAuthFailureHandler } from '../services/api';
+import { queryClient } from '../services/queryClient';
+import { registerForPushNotificationsAsync } from '../services/pushNotifications';
 import { useResidentStore } from './useResidentStore';
 
 const AuthContext = createContext();
@@ -12,15 +14,26 @@ export const useAuth = () => useContext(AuthContext);
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [sessionNotice, setSessionNotice] = useState('');
+  const [promptEmailVerification, setPromptEmailVerification] = useState(false);
 
   const cacheUser = useCallback(async (nextUser) => {
-    if (nextUser) {
+    if (nextUser && !nextUser.offlineGuest) {
       await SecureStore.setItemAsync(CACHED_USER_KEY, JSON.stringify(nextUser));
     }
   }, []);
 
+  const clearLocalSessionState = useCallback(async () => {
+    await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
+    await SecureStore.deleteItemAsync(CACHED_USER_KEY);
+    useResidentStore.getState().clearProfile();
+    queryClient.clear();
+    setPromptEmailVerification(false);
+    setUser(null);
+  }, []);
+
   const syncResidentProfile = useCallback((nextUser) => {
-    if (nextUser?.role !== 'resident') return;
+    if (nextUser?.role !== 'resident' || nextUser?.offlineGuest) return;
     const familyProfile = nextUser.family_profile || nextUser.familyProfile || nextUser.family || {};
     useResidentStore.getState().setProfileData(
       {
@@ -37,6 +50,20 @@ export const AuthProvider = ({ children }) => {
     );
   }, []);
 
+  // Register global 401 / deactivated handler from Axios interceptor
+  useEffect(() => {
+    setAuthFailureHandler(async (reason) => {
+      await clearLocalSessionState();
+      if (reason) {
+        setSessionNotice(reason);
+      }
+    });
+
+    return () => {
+      setAuthFailureHandler(null);
+    };
+  }, [clearLocalSessionState]);
+
   const checkToken = useCallback(async () => {
     const token = await SecureStore.getItemAsync(AUTH_TOKEN_KEY);
     if (!token) {
@@ -50,17 +77,23 @@ export const AuthProvider = ({ children }) => {
       syncResidentProfile(response.data);
       await cacheUser(response.data);
     } catch (error) {
-      if (error.response?.status === 401 || error.response?.status === 403) {
-        await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
-        await SecureStore.deleteItemAsync(CACHED_USER_KEY);
-        setUser(null);
+      const status = error.response?.status;
+      const isDeactivated = status === 403 && error.response?.data?.code === 'account_deactivated';
+
+      if (status === 401 || isDeactivated) {
+        await clearLocalSessionState();
       } else {
         const cachedUser = await SecureStore.getItemAsync(CACHED_USER_KEY);
         if (cachedUser) {
-          const cached = JSON.parse(cachedUser);
-          setUser(cached);
-          syncResidentProfile(cached);
-          console.warn('Using cached user profile while offline.');
+          try {
+            const cached = JSON.parse(cachedUser);
+            setUser(cached);
+            syncResidentProfile(cached);
+            console.warn('Using cached user profile while offline.');
+          } catch (_parseErr) {
+            await SecureStore.deleteItemAsync(CACHED_USER_KEY);
+            console.warn('Corrupted cached user profile cleared.');
+          }
         } else {
           console.warn('User check unavailable and no cached profile exists:', error.message);
         }
@@ -68,7 +101,7 @@ export const AuthProvider = ({ children }) => {
     } finally {
       setLoading(false);
     }
-  }, [cacheUser, syncResidentProfile]);
+  }, [cacheUser, clearLocalSessionState, syncResidentProfile]);
 
   useEffect(() => {
     // Auth bootstrap restores external session state once on mount.
@@ -76,13 +109,23 @@ export const AuthProvider = ({ children }) => {
     checkToken();
   }, [checkToken]);
 
-  const login = async (userData = null) => {
+  // Register Expo Push Token only after real user authentication
+  useEffect(() => {
+    if (user?.id && !user?.offlineGuest) {
+      registerForPushNotificationsAsync();
+    }
+  }, [user?.id, user?.offlineGuest]);
+
+  const login = async (userData = null, options = {}) => {
     try {
       let nextUser = userData;
       if (!nextUser) {
         const response = await api.get('/user');
         nextUser = response.data;
       }
+      setSessionNotice('');
+      queryClient.clear();
+      setPromptEmailVerification(Boolean(options.requireEmailVerification));
       setUser(nextUser);
       syncResidentProfile(nextUser);
       await cacheUser(nextUser);
@@ -95,10 +138,16 @@ export const AuthProvider = ({ children }) => {
 
   const loginWithCredentials = async (email, password) => {
     try {
+      // Clear stale store/cache before switching accounts
+      useResidentStore.getState().clearProfile();
+      queryClient.clear();
+      setSessionNotice('');
+
       const response = await api.post('/login', { email, password });
       const { access_token } = response.data;
       let nextUser = response.data.user;
       await SecureStore.setItemAsync(AUTH_TOKEN_KEY, access_token);
+
       if (nextUser?.role === 'resident' && !nextUser?.family_profile && !nextUser?.familyProfile) {
         try {
           const userRes = await api.get('/user');
@@ -109,6 +158,8 @@ export const AuthProvider = ({ children }) => {
           // Fallback to login user payload if /user fetch fails
         }
       }
+
+      setPromptEmailVerification(false);
       setUser(nextUser);
       syncResidentProfile(nextUser);
       await cacheUser(nextUser);
@@ -117,12 +168,42 @@ export const AuthProvider = ({ children }) => {
       console.error('Credential login failed:', error.message);
       return {
         success: false,
-        message: error.response?.data?.message || 'Login failed. Please check credentials.',
+        message: error.response?.data?.message || 'Login failed. Please check your credentials.',
       };
     }
   };
 
+  const refreshUser = useCallback(async () => {
+    try {
+      const response = await api.get('/user');
+      setUser(response.data);
+      syncResidentProfile(response.data);
+      await cacheUser(response.data);
+      return response.data;
+    } catch (error) {
+      console.warn('User refresh failed:', error.message);
+      return null;
+    }
+  }, [cacheUser, syncResidentProfile]);
+
+  const updateUser = useCallback(async (nextUser) => {
+    if (!nextUser) return;
+    setUser(nextUser);
+    syncResidentProfile(nextUser);
+    await cacheUser(nextUser);
+  }, [cacheUser, syncResidentProfile]);
+
+  const dismissEmailVerification = useCallback(() => {
+    setPromptEmailVerification(false);
+  }, []);
+
+  const clearSessionNotice = useCallback(() => {
+    setSessionNotice('');
+  }, []);
+
   const enterOfflineGuestMode = () => {
+    setSessionNotice('');
+    setPromptEmailVerification(false);
     setUser({
       id: 'offline-guest',
       name: 'Offline Emergency Guest',
@@ -133,19 +214,33 @@ export const AuthProvider = ({ children }) => {
 
   const logout = async () => {
     try {
-      await api.post('/logout');
+      if (user && !user.offlineGuest) {
+        await api.post('/logout');
+      }
     } catch (error) {
       console.warn('Backend logout failed:', error.message);
     } finally {
-      await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
-      await SecureStore.deleteItemAsync(CACHED_USER_KEY);
-      setUser(null);
+      setSessionNotice('');
+      await clearLocalSessionState();
     }
   };
 
   return (
     <AuthContext.Provider
-      value={{ user, login, loginWithCredentials, enterOfflineGuestMode, logout, loading }}
+      value={{
+        user,
+        login,
+        loginWithCredentials,
+        refreshUser,
+        updateUser,
+        enterOfflineGuestMode,
+        logout,
+        loading,
+        sessionNotice,
+        clearSessionNotice,
+        promptEmailVerification,
+        dismissEmailVerification,
+      }}
     >
       {children}
     </AuthContext.Provider>

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, ScrollView, Alert, Platform, Modal, TextInput, Switch, KeyboardAvoidingView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import QRCode from 'react-native-qrcode-svg';
-import { Phone, Bell, Users, LogOut, ShieldCheck, ChevronRight, MapPin, X, Sun, Moon, Edit3, Footprints, Bike, Car, Check, Vibrate, VibrateOff, Sparkles, Package, CheckCircle2, Clock } from 'lucide-react-native';
+import { Phone, Bell, Users, LogOut, ShieldCheck, ChevronRight, MapPin, X, Sun, Moon, Edit3, Footprints, Bike, Car, Check, Vibrate, VibrateOff, Sparkles, Package, CheckCircle2, Clock, MailCheck, WifiOff } from 'lucide-react-native';
 import { useResidentStore } from '../../context/useResidentStore';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
@@ -176,12 +176,12 @@ export default function ProfileQR({ navigation }) {
     };
   }, [effectiveFamilyId, effectiveQrHash, effectiveHeadcount]);
 
-  // Poll check-in status every 5 seconds
+  // Poll check-in status every 5 seconds (disabled in Offline Emergency Guest mode)
   const { data: statusUpdate } = useQuery({
     queryKey: ['my-status'],
     queryFn: () => api.get('/my-status').then(res => res.data),
     refetchInterval: (query) => (query.state.data?.status === 'safe' ? false : 5000),
-    enabled: !!effectiveQrHash
+    enabled: !!effectiveQrHash && !user?.offlineGuest
   });
 
   useEffect(() => {
@@ -198,6 +198,72 @@ export default function ProfileQR({ navigation }) {
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={['top', 'left', 'right']}>
       <ScrollView style={styles.safeHomeScroll} contentContainerStyle={styles.safeHomeContent}>
+
+        {/* ─── Offline Guest Banner OR Non-Blocking Email Verification Banner ─── */}
+        {user?.offlineGuest ? (
+          <View style={{
+            backgroundColor: isDarkMode ? 'rgba(220, 38, 38, 0.14)' : '#fef2f2',
+            borderRadius: 18,
+            padding: 16,
+            marginBottom: 16,
+            borderWidth: 1.5,
+            borderColor: isDarkMode ? 'rgba(248, 113, 113, 0.4)' : '#fca5a5',
+          }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+              <WifiOff size={20} color={isDarkMode ? '#f87171' : '#dc2626'} />
+              <Text style={{ fontSize: 15, fontWeight: '900', color: isDarkMode ? '#fecaca' : '#991b1b', flex: 1 }}>
+                Offline Emergency Guest Mode
+              </Text>
+            </View>
+            <Text style={{ fontSize: 13, color: isDarkMode ? '#fca5a5' : '#b91c1c', lineHeight: 19, marginBottom: 12 }}>
+              Sign in or register your household to get an official CSWDO QR pass for evacuation center check-in and relief rations.
+            </Text>
+            <PrimaryButton
+              title="SIGN IN / REGISTER FAMILY ID"
+              onPress={logout}
+              variant="danger"
+              size="medium"
+            />
+          </View>
+        ) : !user?.email_verified_at ? (
+          <TouchableOpacity
+            activeOpacity={0.82}
+            onPress={() => navigation.navigate('VerifyEmail')}
+            style={{
+              backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.14)' : '#fffbeb',
+              borderRadius: 16,
+              padding: 14,
+              marginBottom: 16,
+              borderWidth: 1.5,
+              borderColor: isDarkMode ? 'rgba(251, 191, 36, 0.45)' : '#fcd34d',
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 12,
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Verify your email address"
+          >
+            <View style={{
+              width: 40,
+              height: 40,
+              borderRadius: 12,
+              backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.22)' : '#fef3c7',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}>
+              <MailCheck size={20} color={isDarkMode ? '#fbbf24' : '#d97706'} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 13.5, fontWeight: '800', color: isDarkMode ? '#fde68a' : '#92400e' }}>
+                Verify Email for Account Recovery
+              </Text>
+              <Text style={{ fontSize: 12, color: isDarkMode ? '#fcd34d' : '#b45309', marginTop: 2 }}>
+                Tap to confirm your email via 6-digit code
+              </Text>
+            </View>
+            <ChevronRight size={18} color={isDarkMode ? '#fbbf24' : '#d97706'} />
+          </TouchableOpacity>
+        ) : null}
 
         {/* ─── 1. HERO: Family Relief QR Code Card (High Contrast) ─── */}
         <View style={{

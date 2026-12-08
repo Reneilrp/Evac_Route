@@ -25,9 +25,14 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 // --- PUBLIC ROUTES (No Auth Required) ---
-$loginThrottle = app()->environment('testing') ? 'throttle:5,1' : 'throttle:60,1';
+$loginThrottle = app()->environment('testing') ? 'throttle:5,1' : 'throttle:15,1';
+$otpSendThrottle = app()->environment('testing') ? 'throttle:10,1' : 'throttle:5,5';
+$otpVerifyThrottle = app()->environment('testing') ? 'throttle:20,1' : 'throttle:10,5';
 Route::post('/login', [AuthController::class, 'login'])->middleware($loginThrottle);
 Route::post('/register/family', [AuthController::class, 'registerFamily'])->middleware($loginThrottle);
+Route::post('/auth/forgot-password', [AuthController::class, 'forgotPassword'])->middleware($otpSendThrottle);
+Route::post('/auth/verify-reset-otp', [AuthController::class, 'verifyResetOtp'])->middleware($otpVerifyThrottle);
+Route::post('/auth/reset-password', [AuthController::class, 'resetPassword'])->middleware($otpVerifyThrottle);
 Route::get('/ping', function () {
     return response()->json(['server_time' => round(microtime(true) * 1000)]);
 });
@@ -79,14 +84,19 @@ Route::get('/reports/shelter-ration-print/{id}', [\App\Http\Controllers\ReportPr
 Route::get('/reports/dispatch-manifest-print/{id}', [\App\Http\Controllers\ReportPrintController::class, 'printDispatchManifestReport']);
 
 // --- PROTECTED ROUTES (Sanctum + Active Status) ---
-Route::middleware(['auth:sanctum', 'active'])->group(function () {
+Route::middleware(['auth:sanctum', 'active'])->group(function () use ($otpSendThrottle, $otpVerifyThrottle) {
     Route::get('/user', function (Request $request) {
         return $request->user()->load(['familyProfile', 'assignedRescueUnit', 'rescueUnits', 'assignedShelter']);
     });
     Route::post('/logout', function (Request $request) {
-        $token = $request->user()->currentAccessToken();
+        $user = $request->user();
+        $token = $user->currentAccessToken();
         if ($token instanceof \Laravel\Sanctum\PersonalAccessToken) {
             $token->delete();
+        }
+
+        if ($user->push_token) {
+            $user->update(['push_token' => null]);
         }
 
         if ($request->hasSession()) {
@@ -97,6 +107,11 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
 
         return response()->json(['message' => 'Logged out successfully.']);
     });
+
+    // Account Security & Email Verification (Resend OTP)
+    Route::post('/auth/email/send-otp', [AuthController::class, 'sendEmailVerificationOtp'])->middleware($otpSendThrottle);
+    Route::post('/auth/email/verify-otp', [AuthController::class, 'verifyEmailOtp'])->middleware($otpVerifyThrottle);
+    Route::post('/auth/change-password', [AuthController::class, 'changePassword'])->middleware($otpVerifyThrottle);
 
     // Resident-Specific Routes
     Route::get('/my-status', [ResidentStatusController::class, 'myStatus']);

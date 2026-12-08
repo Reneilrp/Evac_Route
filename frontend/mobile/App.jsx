@@ -1,17 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import * as Notifications from 'expo-notifications';
-import Constants from 'expo-constants';
 import NetInfo from '@react-native-community/netinfo';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AppNavigator from './src/navigation/AppNavigator';
 import { AuthProvider } from './src/context/AuthContext';
 import { ThemeProvider } from './src/context/ThemeContext';
 import { ActiveSosProvider } from './src/context/ActiveSosContext';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { queryClient } from './src/services/queryClient';
 import { getEcho, disconnectEcho } from './src/services/echo';
 import { useResidentStore } from './src/context/useResidentStore';
-import api from './src/services/api';
 import { ErrorBoundary } from './src/components/common/ErrorBoundary';
 import NetworkStatusBar from './src/components/common/NetworkStatusBar';
 import { flushOfflineSosQueue } from './src/services/offlineSosQueue';
@@ -27,55 +26,6 @@ try {
   });
 } catch (e) {
   console.warn('[Notifications] Failed to set notification handler:', e);
-}
-
-const queryClient = new QueryClient();
-
-/**
- * Requests push notification permission, retrieves the Expo Push Token,
- * and registers it with the backend so LGU can send server-initiated alerts.
- * Failure is non-fatal — real-time WebSocket delivery (P1) still works independently.
- */
-async function registerForPushNotificationsAsync() {
-  try {
-    // Android: create the notification channel first
-    if (Platform.OS === 'android') {
-      await Notifications.setNotificationChannelAsync('emergency', {
-        name: 'Emergency Alerts',
-        importance: Notifications.AndroidImportance.MAX,
-        vibrationPattern: [0, 300, 100, 300, 100, 300],
-        lightColor: '#EF4444',
-        sound: true,
-      });
-    }
-
-    const { status: existingStatus } = await Notifications.getPermissionsAsync();
-    let finalStatus = existingStatus;
-
-    if (existingStatus !== 'granted') {
-      const { status } = await Notifications.requestPermissionsAsync();
-      finalStatus = status;
-    }
-
-    if (finalStatus !== 'granted') {
-      console.warn('[Push] Permission denied — push notifications unavailable.');
-      return;
-    }
-
-    const projectId =
-      Constants.expoConfig?.extra?.eas?.projectId ??
-      Constants.easConfig?.projectId;
-
-    const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId });
-    console.log('[Push] Expo Push Token acquired.');
-
-    // P2: Register token with backend — stored in users.push_token
-    await api.post('/user/push-token', { push_token: token });
-    console.log('[Push] Token registered with backend successfully.');
-  } catch (error) {
-    // Non-fatal: real-time WebSocket (P1) still delivers alerts in-app
-    console.warn('[Push] Token registration or permission request failed:', error.message);
-  }
 }
 
 function App() {
@@ -101,9 +51,6 @@ function App() {
           .catch(error => console.warn('[SOS] Initial queue sync failed:', error.message));
       }
     });
-
-    // ── P2: Request permission & register Expo Push Token with backend ──
-    registerForPushNotificationsAsync();
 
     // ── Foreground notification tap listener ──
     const notificationListener = Notifications.addNotificationReceivedListener(notification => {

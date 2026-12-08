@@ -4,11 +4,27 @@
  */
 export const PATCH_NOTES_HISTORY = [
   {
+    version: '1.4.2',
+    date: 'December 2026',
+    title: 'Email OTP Verification, Password Recovery & Auth UI Overhaul',
+    badge: 'LATEST RELEASE',
+    badgeVariant: 'success',
+    highlights: [
+      '🔐 Email OTP Verification & Password Recovery: Added VerifyEmail, ForgotPassword, and ResetPassword screens backed by secure 6-digit OTP codes with attempt lockout.',
+      '✨ Redesigned Onboarding, Login & Profile Setup: Modernized resident onboarding, authentication, and family profile setup flows with cleaner validation.',
+      '🔔 Push Notifications & Query Caching: Integrated Expo push notification registration and React Query caching for faster, more reliable mobile updates.',
+    ],
+    fixes: [
+      'Added legacy resident email binding and verification in ProfileQR.',
+      'Improved Sanctum token lifecycle, password change, and logout push-token cleanup.',
+    ],
+  },
+  {
     version: '1.4.1',
     date: 'December 2026',
     title: 'Tactical Roadblock Routing, Rescue HUD Polish & CSWDO Intake Fixes',
-    badge: 'LATEST RELEASE',
-    badgeVariant: 'success',
+    badge: 'STABLE',
+    badgeVariant: 'secondary',
     highlights: [
       '🚧 Enhanced Tactical Roadblock Routing: Improved rescue route recalculation and hazard corridor avoidance around active roadblocks on the CDRRMO tactical map.',
       '🧭 Refined Rescue & Resident HUD: Cleaner top HUD layout, action bars, and arrival/shelter-switch modals for faster one-handed field operation.',

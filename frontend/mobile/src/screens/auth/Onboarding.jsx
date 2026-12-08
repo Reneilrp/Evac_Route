@@ -1,13 +1,19 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { View, Text, ScrollView, Dimensions, TouchableOpacity, Animated } from 'react-native';
-import { QrCode, Map, Radio } from 'lucide-react-native';
+import {
+  View,
+  Text,
+  ScrollView,
+  TouchableOpacity,
+  Animated,
+  useWindowDimensions,
+} from 'react-native';
+import { QrCode, Map, Radio, WifiOff } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import PrimaryButton from '../../components/common/PrimaryButton';
+import { useAuth } from '../../context/AuthContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { getStyles } from '../../styles/Onboarding.styles';
-
-const { width } = Dimensions.get('window');
 
 const getSlides = (colors) => [
   {
@@ -17,7 +23,7 @@ const getSlides = (colors) => [
     iconBorder: colors.primary,
     title: 'Your Family, Protected',
     subtitle:
-      'Register your family once and get a unique QR code. Staff at evacuation shelters scan it to instantly check you in — no paperwork, no delays.',
+      'Register your household once with a verified email and digital QR code. Shelter staff scan it to check you in immediately — no paperwork, no delays.',
   },
   {
     icon: Map,
@@ -35,38 +41,36 @@ const getSlides = (colors) => [
     iconBorder: colors.warning,
     title: 'LGU Connected',
     subtitle:
-      'Your city\'s Disaster Response team tracks family safety status in real-time. They know exactly who is safe and who needs rescue — because of you.',
+      'Zamboanga City DRRM & CSWDO teams track family safety status in real time so responders know exactly who is safe and who needs urgent rescue.',
   },
 ];
 
 export default function Onboarding({ navigation }) {
-  const { colors } = useTheme();
+  const { width } = useWindowDimensions();
+  const { enterOfflineGuestMode } = useAuth();
+  const { colors, isDarkMode } = useTheme();
   const styles = useThemedStyles(getStyles);
   const insets = useSafeAreaInsets();
   const [currentSlide, setCurrentSlide] = useState(0);
   const scrollRef = useRef(null);
   const SLIDES = getSlides(colors);
 
-  // Store animated values as arrays of refs (not .current)
   const fadeAnimsRef = useRef(SLIDES.map(() => new Animated.Value(0)));
-  const scaleAnimsRef = useRef(SLIDES.map(() => new Animated.Value(0.8)));
+  const scaleAnimsRef = useRef(SLIDES.map(() => new Animated.Value(0.88)));
 
   const animateSlide = useCallback((index) => {
     const fadeAnims = fadeAnimsRef.current;
     const scaleAnims = scaleAnimsRef.current;
 
-    // Reset all
     fadeAnims.forEach((anim) => anim.setValue(0));
-    scaleAnims.forEach((anim) => anim.setValue(0.8));
+    scaleAnims.forEach((anim) => anim.setValue(0.88));
 
-    // Animate current
     Animated.parallel([
-      Animated.timing(fadeAnims[index], { toValue: 1, duration: 400, useNativeDriver: true }),
-      Animated.spring(scaleAnims[index], { toValue: 1, useNativeDriver: true, speed: 12, bounciness: 6 }),
+      Animated.timing(fadeAnims[index], { toValue: 1, duration: 320, useNativeDriver: true }),
+      Animated.spring(scaleAnims[index], { toValue: 1, useNativeDriver: true, speed: 14, bounciness: 4 }),
     ]).start();
   }, []);
 
-  // Animate first slide on mount
   useEffect(() => {
     animateSlide(0);
   }, [animateSlide]);
@@ -90,10 +94,37 @@ export default function Onboarding({ navigation }) {
     navigation.replace('Login');
   };
 
+  const handleEmergencyBypass = async () => {
+    await AsyncStorage.setItem('hasOnboarded', 'true');
+    enterOfflineGuestMode();
+  };
+
   const isLastSlide = currentSlide === SLIDES.length - 1;
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+    <View
+      style={[
+        styles.container,
+        {
+          paddingTop: insets.top,
+          paddingBottom: Math.max(insets.bottom, 16),
+        },
+      ]}
+    >
+      {/* Emergency 1-Tap Bypass for users installing during an active hazard */}
+      <View style={styles.topActions}>
+        <TouchableOpacity
+          onPress={handleEmergencyBypass}
+          activeOpacity={0.8}
+          style={styles.emergencySkipBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Open offline emergency map immediately"
+        >
+          <WifiOff size={14} color={isDarkMode ? '#f87171' : '#dc2626'} />
+          <Text style={styles.emergencySkipText}>Offline Map Now</Text>
+        </TouchableOpacity>
+      </View>
+
       <ScrollView
         ref={scrollRef}
         horizontal
@@ -105,7 +136,7 @@ export default function Onboarding({ navigation }) {
         {SLIDES.map((slide, index) => {
           const IconComponent = slide.icon;
           return (
-            <View key={index} style={styles.slide}>
+            <View key={index} style={[styles.slide, { width }]}>
               <Animated.View
                 style={[
                   styles.iconCircle,
@@ -117,7 +148,7 @@ export default function Onboarding({ navigation }) {
                   },
                 ]}
               >
-                <IconComponent size={64} color={slide.iconColor} />
+                <IconComponent size={58} color={slide.iconColor} />
               </Animated.View>
               <Animated.View style={{ opacity: fadeAnimsRef.current[index] }}>
                 <Text style={styles.slideTitle}>{slide.title}</Text>
@@ -128,7 +159,6 @@ export default function Onboarding({ navigation }) {
         })}
       </ScrollView>
 
-      {/* Footer: Dots + Buttons */}
       <View style={styles.footer}>
         <View style={styles.dotsRow}>
           {SLIDES.map((_, i) => (
@@ -140,7 +170,12 @@ export default function Onboarding({ navigation }) {
         </View>
 
         <View style={styles.buttonRow}>
-          <TouchableOpacity onPress={completeOnboarding}>
+          <TouchableOpacity
+            onPress={completeOnboarding}
+            style={styles.skipBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Skip onboarding"
+          >
             <Text style={styles.skipText}>Skip</Text>
           </TouchableOpacity>
 

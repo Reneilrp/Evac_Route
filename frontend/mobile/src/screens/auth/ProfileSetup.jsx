@@ -1,8 +1,31 @@
 import { useState, useRef } from 'react';
-import { View, Text, TextInput, KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
-import { useAuth } from '../../context/AuthContext';
-import { Plus, Minus } from 'lucide-react-native';
+import {
+  View,
+  Text,
+  TextInput,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  TouchableOpacity,
+} from 'react-native';
+import {
+  Plus,
+  Minus,
+  User,
+  Mail,
+  Lock,
+  Phone,
+  Eye,
+  EyeOff,
+  AlertCircle,
+  Footprints,
+  Bike,
+  Car,
+} from 'lucide-react-native';
 import * as SecureStore from 'expo-secure-store';
+import * as Haptics from 'expo-haptics';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuth } from '../../context/AuthContext';
 import api from '../../services/api';
 import { useResidentStore } from '../../context/useResidentStore';
 import PrimaryButton from '../../components/common/PrimaryButton';
@@ -11,72 +34,181 @@ import CustomHeader from '../../components/common/CustomHeader';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { getStyles } from '../../styles/ProfileSetup.styles';
 
+const TRANSPORT_OPTIONS = [
+  { key: 'pedestrian', label: 'On Foot', icon: Footprints },
+  { key: '2_wheel', label: 'Motorcycle', icon: Bike },
+  { key: '4_wheel', label: '4-Wheel', icon: Car },
+];
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PH_PHONE_REGEX = /^(\+?63|0)9\d{9}$/;
+
+function getPasswordStrength(value) {
+  if (!value) return { label: '', pct: '0%', color: '#64748b' };
+  let score = 0;
+  if (value.length >= 8) score += 1;
+  if (/[A-Z]/.test(value) && /[a-z]/.test(value)) score += 1;
+  if (/\d/.test(value)) score += 1;
+  if (/[^A-Za-z0-9]/.test(value)) score += 1;
+
+  if (score <= 1) return { label: 'Weak', pct: '33%', color: '#ef4444' };
+  if (score <= 2) return { label: 'Fair', pct: '66%', color: '#f59e0b' };
+  return { label: 'Strong', pct: '100%', color: '#10b981' };
+}
+
+const safeHaptic = (fn) => {
+  try {
+    fn?.();
+  } catch (_err) {
+    // No-op on unsupported environments
+  }
+};
+
 export default function ProfileSetup({ navigation }) {
-  const { colors } = useTheme();
+  const { colors, isDarkMode } = useTheme();
   const styles = useThemedStyles(getStyles);
+  const insets = useSafeAreaInsets();
   const { login } = useAuth();
   const setProfileData = useResidentStore((state) => state.setProfileData);
 
+  const [step, setStep] = useState(1);
+
+  // Step 1: Account Credentials
   const [firstName, setFirstName] = useState('');
   const [middleName, setMiddleName] = useState('');
   const [lastName, setLastName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [contact, setContact] = useState('');
+
+  // Step 2: Household Profile
   const [barangay, setBarangay] = useState('');
   const [headcount, setHeadcount] = useState(1);
-  const [contact, setContact] = useState('');
+  const [transportationMode, setTransportationMode] = useState('pedestrian');
+
+  // Errors & submission state
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [serverError, setServerError] = useState('');
   const [loading, setLoading] = useState(false);
   const isRegisteringRef = useRef(false);
 
-  // Default transportation mode to pedestrian (residents can change anytime in Profile)
-  const transportationMode = 'pedestrian';
+  // Refs for keyboard next chaining
+  const middleNameRef = useRef(null);
+  const lastNameRef = useRef(null);
+  const emailRef = useRef(null);
+  const phoneRef = useRef(null);
+  const passwordRef = useRef(null);
+  const confirmPasswordRef = useRef(null);
+
+  const clearFieldError = (key) => {
+    if (fieldErrors[key]) {
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+    if (serverError) setServerError('');
+  };
+
+  const validateStepOne = () => {
+    const errors = {};
+    const trimmedEmail = email.trim().toLowerCase();
+    const cleanedPhone = contact.replace(/[\s-]/g, '');
+
+    if (!firstName.trim()) errors.firstName = 'First name is required.';
+    if (!lastName.trim()) errors.lastName = 'Last name is required.';
+
+    if (!trimmedEmail) {
+      errors.email = 'Email is required so you can verify and recover your account.';
+    } else if (!EMAIL_REGEX.test(trimmedEmail)) {
+      errors.email = 'Please enter a valid email address.';
+    }
+
+    if (!cleanedPhone) {
+      errors.contact = 'Mobile number is required.';
+    } else if (!PH_PHONE_REGEX.test(cleanedPhone)) {
+      errors.contact = 'Enter a valid PH mobile number (e.g. 09171234567).';
+    }
+
+    if (!password) {
+      errors.password = 'Create a password (at least 8 characters).';
+    } else if (password.length < 8) {
+      errors.password = 'Password must be at least 8 characters long.';
+    }
+
+    if (password !== confirmPassword) {
+      errors.confirmPassword = 'Passwords do not match.';
+    }
+
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      safeHaptic(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error));
+      return false;
+    }
+    return true;
+  };
+
+  const handleNextStep = () => {
+    if (validateStepOne()) {
+      safeHaptic(() => Haptics.selectionAsync());
+      setStep(2);
+    }
+  };
 
   const handleRegister = async () => {
     if (isRegisteringRef.current || loading) return;
 
-    const trimmedFirst = firstName.trim();
-    const trimmedMiddle = middleName.trim();
-    const trimmedLast = lastName.trim();
-
-    if (!trimmedFirst || !trimmedLast || !contact) {
-      alert('Please fill in First Name, Last Name, and Contact Number.');
-      return;
-    }
-
     if (!barangay.trim()) {
-      alert('Please select or specify your Barangay.');
+      setFieldErrors({ barangay: 'Please select or enter your Barangay.' });
+      safeHaptic(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error));
       return;
     }
 
-    const fullName = [trimmedFirst, trimmedMiddle, trimmedLast].filter(Boolean).join(' ');
+    const fullName = [firstName.trim(), middleName.trim(), lastName.trim()]
+      .filter(Boolean)
+      .join(' ');
+    const normalizedEmail = email.trim().toLowerCase();
+    const cleanedPhone = contact.replace(/[\s-]/g, '');
 
     isRegisteringRef.current = true;
     setLoading(true);
+    setServerError('');
+
     try {
-      // 1. Call the real Laravel API
       const response = await api.post('/register/family', {
         name: fullName,
+        email: normalizedEmail,
+        password,
         barangay: barangay.trim(),
         headcount,
-        contact_number: contact,
-        transportation_mode: transportationMode
+        contact_number: cleanedPhone,
+        transportation_mode: transportationMode,
       });
 
-      const { access_token, qr_code_hash, user, family } = response.data;
+      const {
+        access_token,
+        qr_code_hash,
+        user,
+        family,
+        requires_email_verification,
+      } = response.data;
 
       const registeredUser = {
         ...(user || {}),
         family_profile: family || {
           barangay: barangay.trim(),
           headcount,
-          contact_number: contact,
+          contact_number: cleanedPhone,
           transportation_mode: transportationMode,
           qr_code_hash,
         },
       };
 
-      // 2. Save auth token securely FIRST
       await SecureStore.setItemAsync('auth_token', access_token);
 
-      // 3. Use ZUSTAND to save the profile and QR hash (Persists to AsyncStorage automatically)
       setProfileData(
         {
           id: family?.id || user?.id,
@@ -85,134 +217,409 @@ export default function ProfileSetup({ navigation }) {
           name: fullName,
           barangay: barangay.trim(),
           headcount,
-          contact_number: contact,
+          contact_number: cleanedPhone,
           transportation_mode: transportationMode,
         },
         qr_code_hash
       );
 
-      // 4. Sync user state into AuthContext directly
-      await login(registeredUser);
+      safeHaptic(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success));
+
+      // Sync auth state; triggers optional VerifyEmail screen with Emergency Bypass
+      await login(registeredUser, {
+        requireEmailVerification: Boolean(requires_email_verification),
+      });
     } catch (error) {
-      const serverMsg = error?.response?.data?.message || error?.message || 'Connection error. Please check your network and try again.';
-      console.error('[Registration Failed]:', error?.response?.data || error);
-      alert(`Registration Failed: ${serverMsg}`);
+      const validationErrors = error?.response?.data?.errors;
+      if (validationErrors) {
+        const mapped = {};
+        if (validationErrors.email?.[0]) mapped.email = validationErrors.email[0];
+        if (validationErrors.contact_number?.[0]) mapped.contact = validationErrors.contact_number[0];
+        if (validationErrors.password?.[0]) mapped.password = validationErrors.password[0];
+        if (validationErrors.barangay?.[0]) mapped.barangay = validationErrors.barangay[0];
+
+        if (mapped.email || mapped.contact || mapped.password) {
+          setFieldErrors(mapped);
+          setStep(1);
+        } else {
+          setFieldErrors(mapped);
+        }
+      }
+
+      const serverMsg =
+        error?.response?.data?.message ||
+        error?.message ||
+        'Connection error. Please check your network and try again.';
+      setServerError(serverMsg);
+      safeHaptic(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error));
     } finally {
       isRegisteringRef.current = false;
       setLoading(false);
     }
   };
 
+  const strength = getPasswordStrength(password);
+
+  const renderFieldError = (msg) =>
+    msg ? (
+      <View style={styles.fieldErrorRow}>
+        <AlertCircle size={14} color={isDarkMode ? '#f87171' : '#dc2626'} />
+        <Text style={styles.fieldErrorText}>{msg}</Text>
+      </View>
+    ) : null;
+
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 12 : 0}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
     >
       <CustomHeader
-        title="Family Registration"
-        subtitle="IDP intake credentials"
-        onBack={() => navigation?.goBack?.()}
+        title="Register Family ID"
+        subtitle="Household evacuation credentials"
+        onBack={() => (step === 2 ? setStep(1) : navigation?.goBack?.())}
       />
+
+      {/* Step Progress Indicator */}
+      <View style={styles.stepBarWrap}>
+        <View style={styles.stepPillsRow}>
+          <View style={[styles.stepPill, styles.stepPillActive]} />
+          <View style={[styles.stepPill, step === 2 && styles.stepPillActive]} />
+        </View>
+        <View style={styles.stepMetaRow}>
+          <Text style={styles.stepTitle}>
+            {step === 1 ? 'Account & Recovery Credentials' : 'Household & Evacuation Details'}
+          </Text>
+          <Text style={styles.stepCount}>Step {step} of 2</Text>
+        </View>
+      </View>
+
       <ScrollView
-        contentContainerStyle={[styles.scrollContent, { paddingBottom: 120 }]}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom + 44, 60) },
+        ]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
-
-        <View style={styles.inputGroup}>
-          <Text style={styles.label}>First Name</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="Juan"
-            placeholderTextColor={colors.textMuted}
-            value={firstName}
-            onChangeText={setFirstName}
-          />
-        </View>
-
-        <View style={styles.inputGroup}>
-          <Text style={styles.label}>Middle Name (Optional)</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="Santos"
-            placeholderTextColor={colors.textMuted}
-            value={middleName}
-            onChangeText={setMiddleName}
-          />
-        </View>
-
-        <View style={styles.inputGroup}>
-          <Text style={styles.label}>Last Name</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="Dela Cruz"
-            placeholderTextColor={colors.textMuted}
-            value={lastName}
-            onChangeText={setLastName}
-          />
-        </View>
-
-        <View style={styles.inputGroup}>
-          <Text style={styles.label}>Contact Number</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="09..."
-            placeholderTextColor={colors.textMuted}
-            keyboardType="phone-pad"
-            value={contact}
-            onChangeText={setContact}
-          />
-        </View>
-
-        <View style={[styles.inputGroup, { zIndex: 5000, elevation: 15 }]}>
-          <Text style={styles.label}>Barangay</Text>
-          <BarangayAutocomplete
-            value={barangay}
-            onChangeText={setBarangay}
-            placeholder="Select or search Barangay (e.g. Tetuan)"
-          />
-        </View>
-
-        <View style={[styles.counterBox, { zIndex: 1, elevation: 1 }]}>
-          <Text style={styles.counterLabel}>Family Headcount</Text>
-          <View style={styles.counterRow}>
-            <PrimaryButton
-              title=""
-              onPress={() => setHeadcount(Math.max(1, headcount - 1))}
-              variant="outline"
-              size="small"
-              icon={<Minus size={32} color={colors.white} />}
-              style={styles.circleBtn}
-              haptic={true}
-            />
-
-            <Text style={styles.counterNumber}>{headcount}</Text>
-
-            <PrimaryButton
-              title=""
-              onPress={() => setHeadcount(headcount + 1)}
-              variant="primary"
-              size="small"
-              icon={<Plus size={32} color={colors.white} />}
-              style={[styles.circleBtn, { backgroundColor: colors.primaryDark }]}
-              haptic={true}
-            />
+        {serverError ? (
+          <View style={styles.serverErrorBox} accessibilityRole="alert">
+            <AlertCircle size={18} color={isDarkMode ? '#f87171' : '#dc2626'} />
+            <Text style={styles.serverErrorText}>{serverError}</Text>
           </View>
-          <Text style={styles.helperText}>
-            This ensures we reserve enough food and water for your exact family size.
-          </Text>
-        </View>
+        ) : null}
 
-        <PrimaryButton
-          title={loading ? 'GENERATING...' : 'REGISTER & GENERATE QR'}
-          onPress={handleRegister}
-          loading={loading}
-          disabled={loading}
-          variant="primary"
-          size="large"
-        />
+        {step === 1 ? (
+          <View style={styles.sectionCard}>
+            <Text style={styles.sectionHint}>
+              Your email lets you verify your account and recover your family QR code if you switch phones.
+            </Text>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>First Name *</Text>
+              <View style={[styles.inputRow, fieldErrors.firstName && styles.inputRowError]}>
+                <User size={18} color={colors.textMuted} />
+                <TextInput
+                  style={styles.inputField}
+                  placeholder="Juan"
+                  placeholderTextColor={colors.textMuted}
+                  value={firstName}
+                  onChangeText={(val) => {
+                    setFirstName(val);
+                    clearFieldError('firstName');
+                  }}
+                  returnKeyType="next"
+                  onSubmitEditing={() => middleNameRef.current?.focus()}
+                />
+              </View>
+              {renderFieldError(fieldErrors.firstName)}
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>Middle Name (Optional)</Text>
+              <View style={styles.inputRow}>
+                <User size={18} color={colors.textMuted} />
+                <TextInput
+                  ref={middleNameRef}
+                  style={styles.inputField}
+                  placeholder="Santos"
+                  placeholderTextColor={colors.textMuted}
+                  value={middleName}
+                  onChangeText={setMiddleName}
+                  returnKeyType="next"
+                  onSubmitEditing={() => lastNameRef.current?.focus()}
+                />
+              </View>
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>Last Name *</Text>
+              <View style={[styles.inputRow, fieldErrors.lastName && styles.inputRowError]}>
+                <User size={18} color={colors.textMuted} />
+                <TextInput
+                  ref={lastNameRef}
+                  style={styles.inputField}
+                  placeholder="Dela Cruz"
+                  placeholderTextColor={colors.textMuted}
+                  value={lastName}
+                  onChangeText={(val) => {
+                    setLastName(val);
+                    clearFieldError('lastName');
+                  }}
+                  returnKeyType="next"
+                  onSubmitEditing={() => emailRef.current?.focus()}
+                />
+              </View>
+              {renderFieldError(fieldErrors.lastName)}
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>Email Address *</Text>
+              <View style={[styles.inputRow, fieldErrors.email && styles.inputRowError]}>
+                <Mail size={18} color={colors.textMuted} />
+                <TextInput
+                  ref={emailRef}
+                  style={styles.inputField}
+                  placeholder="juan.delacruz@email.com"
+                  placeholderTextColor={colors.textMuted}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="email"
+                  value={email}
+                  onChangeText={(val) => {
+                    setEmail(val);
+                    clearFieldError('email');
+                  }}
+                  returnKeyType="next"
+                  onSubmitEditing={() => phoneRef.current?.focus()}
+                />
+              </View>
+              {renderFieldError(fieldErrors.email)}
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>Mobile Number *</Text>
+              <View style={[styles.inputRow, fieldErrors.contact && styles.inputRowError]}>
+                <Phone size={18} color={colors.textMuted} />
+                <TextInput
+                  ref={phoneRef}
+                  style={styles.inputField}
+                  placeholder="09171234567"
+                  placeholderTextColor={colors.textMuted}
+                  keyboardType="phone-pad"
+                  value={contact}
+                  onChangeText={(val) => {
+                    setContact(val);
+                    clearFieldError('contact');
+                  }}
+                  returnKeyType="next"
+                  onSubmitEditing={() => passwordRef.current?.focus()}
+                />
+              </View>
+              {renderFieldError(fieldErrors.contact)}
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>Password (min. 8 characters) *</Text>
+              <View style={[styles.inputRow, fieldErrors.password && styles.inputRowError]}>
+                <Lock size={18} color={colors.textMuted} />
+                <TextInput
+                  ref={passwordRef}
+                  style={styles.inputField}
+                  placeholder="Create a strong password"
+                  placeholderTextColor={colors.textMuted}
+                  secureTextEntry={!showPassword}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={password}
+                  onChangeText={(val) => {
+                    setPassword(val);
+                    clearFieldError('password');
+                  }}
+                  returnKeyType="next"
+                  onSubmitEditing={() => confirmPasswordRef.current?.focus()}
+                />
+                <TouchableOpacity
+                  style={styles.eyeBtn}
+                  onPress={() => setShowPassword((prev) => !prev)}
+                  accessibilityRole="button"
+                  accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword ? (
+                    <EyeOff size={18} color={colors.textSecondary} />
+                  ) : (
+                    <Eye size={18} color={colors.textSecondary} />
+                  )}
+                </TouchableOpacity>
+              </View>
+              {password.length > 0 ? (
+                <View style={styles.strengthRow}>
+                  <View style={styles.strengthBarTrack}>
+                    <View
+                      style={[
+                        styles.strengthBarFill,
+                        { width: strength.pct, backgroundColor: strength.color },
+                      ]}
+                    />
+                  </View>
+                  <Text style={[styles.strengthLabel, { color: strength.color }]}>
+                    {strength.label}
+                  </Text>
+                </View>
+              ) : null}
+              {renderFieldError(fieldErrors.password)}
+            </View>
+
+            <View style={[styles.inputGroup, { marginBottom: 4 }]}>
+              <Text style={styles.label}>Confirm Password *</Text>
+              <View style={[styles.inputRow, fieldErrors.confirmPassword && styles.inputRowError]}>
+                <Lock size={18} color={colors.textMuted} />
+                <TextInput
+                  ref={confirmPasswordRef}
+                  style={styles.inputField}
+                  placeholder="Re-enter your password"
+                  placeholderTextColor={colors.textMuted}
+                  secureTextEntry={!showPassword}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={confirmPassword}
+                  onChangeText={(val) => {
+                    setConfirmPassword(val);
+                    clearFieldError('confirmPassword');
+                  }}
+                  returnKeyType="done"
+                  onSubmitEditing={handleNextStep}
+                />
+              </View>
+              {renderFieldError(fieldErrors.confirmPassword)}
+            </View>
+          </View>
+        ) : (
+          <View style={styles.sectionCard}>
+            <Text style={styles.sectionHint}>
+              Used by CSWDO &amp; CDRRMO to reserve rations and calculate safe evacuation routes for your household.
+            </Text>
+
+            <View style={[styles.inputGroup, { zIndex: 5000, elevation: 15 }]}>
+              <Text style={styles.label}>Barangay (Zamboanga City) *</Text>
+              <BarangayAutocomplete
+                value={barangay}
+                onChangeText={(val) => {
+                  setBarangay(val);
+                  clearFieldError('barangay');
+                }}
+                placeholder="Search Barangay (e.g. Tetuan)"
+              />
+              {renderFieldError(fieldErrors.barangay)}
+            </View>
+
+            <View style={[styles.counterBox, { zIndex: 1, elevation: 1 }]}>
+              <Text style={styles.counterLabel}>Family Headcount</Text>
+              <View style={styles.counterRow}>
+                <TouchableOpacity
+                  onPress={() => {
+                    safeHaptic(() => Haptics.selectionAsync());
+                    setHeadcount((prev) => Math.max(1, prev - 1));
+                  }}
+                  style={[styles.circleBtn, styles.circleBtnMinus]}
+                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel="Decrease family headcount"
+                >
+                  <Minus size={26} color={colors.textPrimary} />
+                </TouchableOpacity>
+
+                <Text style={styles.counterNumber}>{headcount}</Text>
+
+                <TouchableOpacity
+                  onPress={() => {
+                    safeHaptic(() => Haptics.selectionAsync());
+                    setHeadcount((prev) => Math.min(50, prev + 1));
+                  }}
+                  style={[styles.circleBtn, styles.circleBtnPlus]}
+                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel="Increase family headcount"
+                >
+                  <Plus size={26} color="#ffffff" />
+                </TouchableOpacity>
+              </View>
+              <Text style={styles.helperText}>
+                Reserves accurate food, water, and shelter space for your household.
+              </Text>
+            </View>
+
+            <View style={[styles.inputGroup, { marginBottom: 4 }]}>
+              <Text style={styles.label}>Primary Evacuation Transport</Text>
+              <View style={styles.transportGrid}>
+                {TRANSPORT_OPTIONS.map((opt) => {
+                  const IconComp = opt.icon;
+                  const active = transportationMode === opt.key;
+                  return (
+                    <TouchableOpacity
+                      key={opt.key}
+                      onPress={() => {
+                        safeHaptic(() => Haptics.selectionAsync());
+                        setTransportationMode(opt.key);
+                      }}
+                      activeOpacity={0.78}
+                      style={[styles.transportCard, active && styles.transportCardActive]}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Select ${opt.label} evacuation mode`}
+                    >
+                      <IconComp
+                        size={22}
+                        color={active ? colors.primary : colors.textSecondary}
+                      />
+                      <Text
+                        style={[
+                          styles.transportLabel,
+                          active && styles.transportLabelActive,
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          </View>
+        )}
+
+        {step === 1 ? (
+          <PrimaryButton
+            title="CONTINUE TO HOUSEHOLD INFO"
+            onPress={handleNextStep}
+            variant="primary"
+            size="large"
+          />
+        ) : (
+          <View style={styles.actionRow}>
+            <TouchableOpacity
+              onPress={() => setStep(1)}
+              disabled={loading}
+              style={styles.backStepBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Back to account step"
+            >
+              <Text style={styles.backStepText}>Back</Text>
+            </TouchableOpacity>
+
+            <View style={styles.primaryStepWrap}>
+              <PrimaryButton
+                title={loading ? 'CREATING ID...' : 'REGISTER & GENERATE QR'}
+                onPress={handleRegister}
+                loading={loading}
+                disabled={loading}
+                variant="primary"
+                size="large"
+              />
+            </View>
+          </View>
+        )}
       </ScrollView>
     </KeyboardAvoidingView>
   );

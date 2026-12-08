@@ -6,9 +6,9 @@
  * Automatically synchronized via scripts/set-mobile-version.mjs
  */
 export const MOBILE_APP_CONFIG = {
-  version: '1.4.1',
-  versionTag: 'v1.4.1',
-  versionCode: 16,
+  version: '1.4.2',
+  versionTag: 'v1.4.2',
+  versionCode: 17,
   fileSize: '102 MB',
   apkFileName: 'EvacRoute.apk',
   downloadPath: '/downloads/EvacRoute.apk',

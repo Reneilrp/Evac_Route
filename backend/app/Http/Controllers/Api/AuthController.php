@@ -3,13 +3,18 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Mail\EmailVerificationOtpMail;
+use App\Mail\PasswordResetOtpMail;
 use App\Models\AuditLog;
+use App\Models\AuthOtp;
 use App\Models\FamilyProfile;
 use App\Models\RescueUnit;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 
 class AuthController extends Controller
@@ -64,54 +69,463 @@ class AuthController extends Controller
 
     public function registerFamily(Request $request)
     {
+        if ($request->filled('email')) {
+            $request->merge(['email' => strtolower(trim((string) $request->input('email')))]);
+        }
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
-            'headcount' => 'required|integer|min:1',
+            'headcount' => 'required|integer|min:1|max:50',
             'contact_number' => ['required', 'string', 'unique:family_profiles,contact_number', 'regex:/^\+?[0-9\s\-]+$/'],
-            'barangay' => 'required|string',
+            'barangay' => 'required|string|max:255',
             'transportation_mode' => 'required|in:pedestrian,2_wheel,4_wheel',
+            'email' => 'nullable|email|unique:users,email',
+            'password' => 'required_with:email|nullable|string|min:8',
         ], [
             'contact_number.unique' => 'This mobile / contact number is already registered to an existing household.',
+            'email.unique' => 'This email address is already registered. Try signing in or resetting your password.',
         ]);
+
+        $hasRealEmail = ! empty($validated['email']);
+        $verificationOtpCode = null;
 
         DB::beginTransaction();
         try {
             $qrHash = 'hash_'.bin2hex(random_bytes(8));
-            $dummyEmail = 'resident_'.time().'_'.Str::random(5).'@evacroute.local';
+            $email = $hasRealEmail
+                ? $validated['email']
+                : 'resident_'.time().'_'.Str::random(5).'@evacroute.local';
 
             $user = User::create([
-                'name' => $validated['name'],
-                'email' => $dummyEmail,
-                'password' => Hash::make(Str::random(16)), // Secure but unused by resident
+                'name' => trim($validated['name']),
+                'email' => $email,
+                'password' => $hasRealEmail ? $validated['password'] : Hash::make(Str::random(16)),
                 'role' => 'resident',
             ]);
 
             $family = FamilyProfile::create([
                 'user_id' => $user->id,
                 'headcount' => $validated['headcount'],
-                'contact_number' => $validated['contact_number'],
-                'barangay' => $validated['barangay'],
+                'contact_number' => trim($validated['contact_number']),
+                'barangay' => trim($validated['barangay']),
                 'transportation_mode' => $validated['transportation_mode'],
                 'qr_code_hash' => $qrHash,
             ]);
+
+            if ($hasRealEmail) {
+                $verificationOtpCode = $this->issueOtp(
+                    email: $email,
+                    purpose: AuthOtp::PURPOSE_EMAIL_VERIFICATION,
+                    userId: $user->id,
+                    ttlMinutes: 15,
+                );
+            }
 
             $user->setRelation('familyProfile', $family);
             $token = $user->createToken('auth_token')->plainTextToken;
 
             DB::commit();
 
+            $verificationEmailSent = false;
+            if ($hasRealEmail && $verificationOtpCode !== null) {
+                try {
+                    Mail::to($email)->send(new EmailVerificationOtpMail(
+                        recipientName: $user->name,
+                        otpCode: $verificationOtpCode,
+                        barangay: $family->barangay,
+                        qrCodeHash: $qrHash,
+                        expiresInMinutes: 15,
+                    ));
+                    $verificationEmailSent = true;
+                } catch (\Throwable $mailError) {
+                    Log::warning('Verification OTP email failed during registration: '.$mailError->getMessage());
+                }
+            }
+
             return response()->json([
                 'access_token' => $token,
                 'qr_code_hash' => $qrHash,
                 'user' => $user,
                 'family' => $family,
+                'requires_email_verification' => $hasRealEmail,
+                'verification_email_sent' => $verificationEmailSent,
             ], 201);
         } catch (\Exception $e) {
             DB::rollBack();
-            \Log::error('Family registration failed: '.$e->getMessage());
+            Log::error('Family registration failed: '.$e->getMessage());
 
             return response()->json(['message' => 'Registration failed. Please try again.'], 500);
         }
+    }
+
+    public function forgotPassword(Request $request)
+    {
+        $request->merge(['email' => strtolower(trim((string) $request->input('email')))]);
+
+        $validated = $request->validate([
+            'email' => 'required|email',
+        ]);
+
+        $email = $validated['email'];
+        $cooldown = $this->getOtpCooldownSeconds($email, AuthOtp::PURPOSE_PASSWORD_RESET);
+        if ($cooldown > 0) {
+            return response()->json([
+                'status' => 'error',
+                'message' => "Please wait {$cooldown} seconds before requesting another reset code.",
+                'retry_after' => $cooldown,
+            ], 429);
+        }
+
+        $user = User::whereRaw('LOWER(TRIM(email)) = ?', [$email])->first();
+
+        if ($user && $user->status !== 'inactive' && ! str_ends_with(strtolower($user->email), '@evacroute.local')) {
+            $otpCode = $this->issueOtp(
+                email: $email,
+                purpose: AuthOtp::PURPOSE_PASSWORD_RESET,
+                userId: $user->id,
+                ttlMinutes: 10,
+            );
+
+            try {
+                Mail::to($email)->send(new PasswordResetOtpMail(
+                    recipientName: $user->name,
+                    otpCode: $otpCode,
+                    expiresInMinutes: 10,
+                ));
+            } catch (\Throwable $mailError) {
+                Log::error('Password reset OTP email failed: '.$mailError->getMessage());
+
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Unable to send reset email right now. Please try again shortly.',
+                ], 503);
+            }
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'If an active account matches that email, a 6-digit reset code has been sent.',
+            'expires_in_minutes' => 10,
+        ]);
+    }
+
+    public function verifyResetOtp(Request $request)
+    {
+        $request->merge(['email' => strtolower(trim((string) $request->input('email')))]);
+
+        $validated = $request->validate([
+            'email' => 'required|email',
+            'code' => 'required|digits:6',
+        ]);
+
+        $result = $this->validateOtpCode($validated['email'], AuthOtp::PURPOSE_PASSWORD_RESET, $validated['code']);
+        if ($result['error'] !== null) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $result['error'],
+            ], $result['status']);
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Reset code verified.',
+        ]);
+    }
+
+    public function resetPassword(Request $request)
+    {
+        $request->merge(['email' => strtolower(trim((string) $request->input('email')))]);
+
+        $validated = $request->validate([
+            'email' => 'required|email',
+            'code' => 'required|digits:6',
+            'password' => 'required|string|min:8|confirmed',
+        ]);
+
+        $result = $this->validateOtpCode($validated['email'], AuthOtp::PURPOSE_PASSWORD_RESET, $validated['code']);
+        if ($result['error'] !== null) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $result['error'],
+            ], $result['status']);
+        }
+
+        /** @var AuthOtp $otp */
+        $otp = $result['otp'];
+        $user = User::whereRaw('LOWER(TRIM(email)) = ?', [$validated['email']])->first();
+
+        if (! $user || $user->status === 'inactive') {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Account unavailable for password reset.',
+            ], 403);
+        }
+
+        DB::transaction(function () use ($user, $otp, $validated, $request) {
+            $user->update(['password' => $validated['password']]);
+            $otp->update(['consumed_at' => now()]);
+            $user->tokens()->delete();
+
+            AuditLog::create([
+                'user_id' => $user->id,
+                'action' => 'password_reset',
+                'ip_address' => $request->ip(),
+                'old_values' => null,
+                'new_values' => ['email' => $user->email],
+            ]);
+        });
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Password updated successfully. Please sign in with your new password.',
+        ]);
+    }
+
+    public function sendEmailVerificationOtp(Request $request)
+    {
+        $user = $request->user();
+
+        if ($request->filled('email')) {
+            $request->merge(['email' => strtolower(trim((string) $request->input('email')))]);
+            $validated = $request->validate([
+                'email' => 'required|email|unique:users,email,'.$user->id,
+            ]);
+
+            if (strtolower($user->email) !== $validated['email']) {
+                $user->email = $validated['email'];
+                $user->email_verified_at = null;
+                $user->save();
+            }
+        }
+
+        if ($user->email_verified_at !== null) {
+            return response()->json([
+                'status' => 'already_verified',
+                'message' => 'Your email address is already verified.',
+                'user' => $user->load(['familyProfile', 'assignedRescueUnit', 'rescueUnits', 'assignedShelter']),
+            ]);
+        }
+
+        if (str_ends_with(strtolower($user->email), '@evacroute.local')) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Please enter a valid personal email address to verify your account.',
+            ], 422);
+        }
+
+        $email = strtolower(trim($user->email));
+        $cooldown = $this->getOtpCooldownSeconds($email, AuthOtp::PURPOSE_EMAIL_VERIFICATION);
+        if ($cooldown > 0) {
+            return response()->json([
+                'status' => 'error',
+                'message' => "Please wait {$cooldown} seconds before requesting another verification code.",
+                'retry_after' => $cooldown,
+            ], 429);
+        }
+
+        $otpCode = $this->issueOtp(
+            email: $email,
+            purpose: AuthOtp::PURPOSE_EMAIL_VERIFICATION,
+            userId: $user->id,
+            ttlMinutes: 15,
+        );
+
+        $family = $user->familyProfile;
+
+        try {
+            Mail::to($email)->send(new EmailVerificationOtpMail(
+                recipientName: $user->name,
+                otpCode: $otpCode,
+                barangay: $family?->barangay,
+                qrCodeHash: $family?->qr_code_hash,
+                expiresInMinutes: 15,
+            ));
+        } catch (\Throwable $mailError) {
+            Log::error('Verification OTP email failed: '.$mailError->getMessage());
+
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Unable to send verification email right now. Please try again shortly.',
+            ], 503);
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Verification code sent to your email.',
+            'email' => $email,
+            'expires_in_minutes' => 15,
+        ]);
+    }
+
+    public function verifyEmailOtp(Request $request)
+    {
+        $validated = $request->validate([
+            'code' => 'required|digits:6',
+        ]);
+
+        $user = $request->user();
+        $email = strtolower(trim($user->email));
+
+        if ($user->email_verified_at !== null) {
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Your email address is already verified.',
+                'user' => $user->load(['familyProfile', 'assignedRescueUnit', 'rescueUnits', 'assignedShelter']),
+            ]);
+        }
+
+        $result = $this->validateOtpCode($email, AuthOtp::PURPOSE_EMAIL_VERIFICATION, $validated['code']);
+        if ($result['error'] !== null) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $result['error'],
+            ], $result['status']);
+        }
+
+        /** @var AuthOtp $otp */
+        $otp = $result['otp'];
+
+        DB::transaction(function () use ($user, $otp) {
+            $user->forceFill(['email_verified_at' => now()])->save();
+            $otp->update(['consumed_at' => now()]);
+        });
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Email verified successfully.',
+            'user' => $user->fresh()->load(['familyProfile', 'assignedRescueUnit', 'rescueUnits', 'assignedShelter']),
+        ]);
+    }
+
+    public function changePassword(Request $request)
+    {
+        $validated = $request->validate([
+            'current_password' => 'required|string',
+            'password' => 'required|string|min:8|confirmed',
+        ]);
+
+        $user = $request->user();
+
+        if (! Hash::check($validated['current_password'], $user->password)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Current password is incorrect.',
+            ], 422);
+        }
+
+        $currentTokenId = $user->currentAccessToken()?->id;
+
+        DB::transaction(function () use ($user, $validated, $currentTokenId, $request) {
+            $user->update(['password' => $validated['password']]);
+
+            if ($currentTokenId) {
+                $user->tokens()->where('id', '!=', $currentTokenId)->delete();
+            }
+
+            AuditLog::create([
+                'user_id' => $user->id,
+                'action' => 'password_change',
+                'ip_address' => $request->ip(),
+                'old_values' => null,
+                'new_values' => ['email' => $user->email],
+            ]);
+        });
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Password updated successfully.',
+        ]);
+    }
+
+    private function issueOtp(string $email, string $purpose, ?int $userId, int $ttlMinutes): string
+    {
+        AuthOtp::where('email', $email)
+            ->where('purpose', $purpose)
+            ->whereNull('consumed_at')
+            ->update(['consumed_at' => now()]);
+
+        $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+
+        AuthOtp::create([
+            'user_id' => $userId,
+            'email' => $email,
+            'purpose' => $purpose,
+            'code_hash' => Hash::make($code),
+            'attempts' => 0,
+            'expires_at' => now()->addMinutes($ttlMinutes),
+        ]);
+
+        return $code;
+    }
+
+    private function getOtpCooldownSeconds(string $email, string $purpose, int $cooldownSeconds = 60): int
+    {
+        $latest = AuthOtp::where('email', $email)
+            ->where('purpose', $purpose)
+            ->latest('created_at')
+            ->first();
+
+        if (! $latest || ! $latest->created_at) {
+            return 0;
+        }
+
+        $elapsed = (int) $latest->created_at->diffInSeconds(now());
+        $remaining = $cooldownSeconds - $elapsed;
+
+        return $remaining > 0 ? $remaining : 0;
+    }
+
+    /**
+     * @return array{otp: ?AuthOtp, error: ?string, status: int}
+     */
+    private function validateOtpCode(string $email, string $purpose, string $code): array
+    {
+        $otp = AuthOtp::where('email', $email)
+            ->where('purpose', $purpose)
+            ->whereNull('consumed_at')
+            ->latest('id')
+            ->first();
+
+        if (! $otp) {
+            return [
+                'otp' => null,
+                'error' => 'Invalid or expired verification code. Please request a new code.',
+                'status' => 422,
+            ];
+        }
+
+        if ($otp->isExpired()) {
+            $otp->update(['consumed_at' => now()]);
+
+            return [
+                'otp' => null,
+                'error' => 'This verification code has expired. Please request a new code.',
+                'status' => 422,
+            ];
+        }
+
+        if ($otp->isExhausted()) {
+            return [
+                'otp' => null,
+                'error' => 'Too many incorrect attempts. Please request a new verification code.',
+                'status' => 429,
+            ];
+        }
+
+        if (! Hash::check($code, $otp->code_hash)) {
+            $otp->increment('attempts');
+            $remaining = max(0, AuthOtp::MAX_ATTEMPTS - $otp->fresh()->attempts);
+
+            return [
+                'otp' => null,
+                'error' => $remaining > 0
+                    ? "Incorrect verification code. {$remaining} attempt(s) remaining."
+                    : 'Too many incorrect attempts. Please request a new verification code.',
+                'status' => $remaining > 0 ? 422 : 429,
+            ];
+        }
+
+        return ['otp' => $otp, 'error' => null, 'status' => 200];
     }
 
     public function getStaff(Request $request)

@@ -1,5 +1,5 @@
 import { StyleSheet } from 'react-native';
-import { darkColors, spacing, typography } from './theme';
+import { darkColors, spacing, radii } from './theme';
 
 export const getStyles = (colors, isDarkMode) => StyleSheet.create({
   container: {
@@ -11,307 +11,367 @@ export const getStyles = (colors, isDarkMode) => StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1,
-    justifyContent: 'center',
-    padding: spacing.xl,
+    paddingHorizontal: spacing.lg,
   },
-  logoSection: {
-    alignItems: 'center',
-    marginBottom: spacing.xl,
-  },
-  iconRing: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
-    backgroundColor: isDarkMode ? 'rgba(2, 132, 199, 0.15)' : 'rgba(2, 132, 199, 0.1)',
-    borderWidth: 2,
-    borderColor: isDarkMode ? 'rgba(56, 189, 248, 0.4)' : 'rgba(2, 132, 199, 0.3)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing.md,
-    shadowColor: colors.primary,
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: isDarkMode ? 0.5 : 0.2,
-    shadowRadius: 18,
-    elevation: 8,
-  },
-  title: {
-    ...typography.hero,
-    color: colors.textPrimary,
-    fontSize: 28,
-    fontWeight: '900',
-    letterSpacing: 2,
-    textAlign: 'center',
-    marginBottom: 4,
-  },
-  subtitle: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.textSecondary,
-    textAlign: 'center',
-    marginBottom: 4,
-  },
-  cityBadge: {
-    paddingHorizontal: 12,
-    paddingVertical: 3,
-    borderRadius: 20,
-    backgroundColor: isDarkMode ? 'rgba(56, 189, 248, 0.12)' : 'rgba(2, 132, 199, 0.1)',
-    borderWidth: 1,
-    borderColor: isDarkMode ? 'rgba(56, 189, 248, 0.25)' : 'rgba(2, 132, 199, 0.25)',
-    marginTop: 4,
-  },
-  cityLabel: {
-    fontSize: 10,
-    fontWeight: '900',
-    color: colors.primary,
-    textAlign: 'center',
-    letterSpacing: 2,
-  },
-  card: {
-    backgroundColor: colors.card,
-    borderRadius: 20,
-    padding: spacing.lg,
-    borderWidth: 1,
-    borderColor: colors.cardBorder,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: isDarkMode ? 0.35 : 0.08,
-    shadowRadius: 20,
-    elevation: 6,
-  },
-  quickChipsHeader: {
+
+  // Top Header Row (Brand Emblem + Theme Toggle)
+  topBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 8,
-    marginTop: 2,
+    marginBottom: spacing.lg,
   },
-  quickChipsTitle: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: colors.textSecondary,
-    letterSpacing: 1,
-    textTransform: 'uppercase',
-  },
-  quickChipsRow: {
+  brandRow: {
     flexDirection: 'row',
-    flexWrap: 'nowrap',
-    gap: 6,
-    marginBottom: spacing.md,
-    width: '100%',
-  },
-  quickChip: {
+    alignItems: 'center',
+    gap: spacing.md,
     flex: 1,
-    backgroundColor: colors.surfaceElevated,
-    paddingHorizontal: 4,
-    paddingVertical: 8,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.border,
+  },
+  brandIconBox: {
+    width: 48,
+    height: 48,
+    borderRadius: radii.xl,
+    backgroundColor: isDarkMode ? 'rgba(2, 132, 199, 0.16)' : '#e0f2fe',
+    borderWidth: 1.5,
+    borderColor: isDarkMode ? 'rgba(56, 189, 248, 0.35)' : '#bae6fd',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  quickChipRescue: {
-    borderColor: isDarkMode ? '#38bdf8' : '#0284c7',
-    backgroundColor: isDarkMode ? 'rgba(56, 189, 248, 0.16)' : '#e0f2fe',
+  brandTitle: {
+    color: colors.textPrimary,
+    fontSize: 22,
+    fontWeight: '900',
+    letterSpacing: 1.4,
   },
-  quickChipRescueText: {
-    color: isDarkMode ? '#7dd3fc' : '#0369a1',
+  brandMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 2,
   },
-  quickChipMedic: {
-    borderColor: isDarkMode ? '#ec4899' : '#db2777',
-    backgroundColor: isDarkMode ? 'rgba(236, 72, 153, 0.16)' : '#fce7f3',
-  },
-  quickChipMedicText: {
-    color: isDarkMode ? '#f472b6' : '#be185d',
-  },
-  quickChipDelta: {
-    borderColor: isDarkMode ? '#f59e0b' : '#d97706',
-    backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.16)' : '#fef3c7',
-  },
-  quickChipDeltaText: {
-    color: isDarkMode ? '#fbbf24' : '#b45309',
-  },
-  quickChipScanner: {
-    borderColor: isDarkMode ? '#a855f7' : '#7c3aed',
-    backgroundColor: isDarkMode ? 'rgba(168, 85, 247, 0.16)' : '#f3e8ff',
-  },
-  quickChipScannerText: {
-    color: isDarkMode ? '#c084fc' : '#6d28d9',
-  },
-  quickChipResident: {
-    borderColor: isDarkMode ? '#22c55e' : '#16a34a',
-    backgroundColor: isDarkMode ? '#14532d' : '#dcfce7',
-  },
-  quickChipResidentText: {
-    color: isDarkMode ? '#86efac' : '#15803d',
-  },
-  quickChipText: {
-    fontSize: 10.5,
+  brandCity: {
+    fontSize: 11,
     fontWeight: '800',
-    textAlign: 'center',
+    color: colors.primary,
+    letterSpacing: 1.2,
   },
+  brandDot: {
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.textMuted,
+  },
+  brandSub: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  themeToggleBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+  },
+  themeToggleBtnDark: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+  },
+  themeToggleBtnLight: {
+    backgroundColor: '#ffffff',
+    borderColor: '#cbd5e1',
+  },
+
+  // 1-Tap Emergency Escape Hatch
+  offlineBannerBtn: {
+    minHeight: 60,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.base,
+    paddingVertical: spacing.md,
+    borderRadius: radii.xl,
+    backgroundColor: isDarkMode ? 'rgba(220, 38, 38, 0.14)' : '#fef2f2',
+    borderWidth: 1.5,
+    borderColor: isDarkMode ? 'rgba(248, 113, 113, 0.45)' : '#fca5a5',
+    marginBottom: spacing.lg,
+    gap: spacing.md,
+  },
+  offlineIconCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.22)' : '#fee2e2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  offlineTextWrap: {
+    flex: 1,
+  },
+  offlineTitle: {
+    color: isDarkMode ? '#fecaca' : '#991b1b',
+    fontSize: 13.5,
+    fontWeight: '900',
+    letterSpacing: 0.4,
+  },
+  offlineSubtitle: {
+    color: isDarkMode ? '#fca5a5' : '#b91c1c',
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 2,
+  },
+
+  // Status Banners (Session expired / Password reset success)
+  noticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    marginBottom: spacing.md,
+  },
+  noticeBannerInfo: {
+    backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.14)' : '#fffbeb',
+    borderColor: isDarkMode ? 'rgba(245, 158, 11, 0.4)' : '#fcd34d',
+  },
+  noticeBannerSuccess: {
+    backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.14)' : '#ecfdf5',
+    borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.45)' : '#6ee7b7',
+  },
+  noticeText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    lineHeight: 18,
+  },
+  noticeTextInfo: {
+    color: isDarkMode ? '#fde68a' : '#92400e',
+  },
+  noticeTextSuccess: {
+    color: isDarkMode ? '#a7f3d0' : '#065f46',
+  },
+
+  // Primary Auth Card
+  card: {
+    backgroundColor: colors.card,
+    borderRadius: radii['2xl'],
+    padding: spacing.lg,
+    borderWidth: 1,
+    borderColor: colors.cardBorder,
+  },
+  cardHeading: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: colors.textPrimary,
+    marginBottom: 4,
+  },
+  cardSubheading: {
+    fontSize: 13.5,
+    fontWeight: '500',
+    color: colors.textSecondary,
+    marginBottom: spacing.lg,
+  },
+
   formSection: {
     gap: spacing.sm,
   },
-  inputLabel: {
-    color: colors.textSecondary,
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-    marginTop: spacing.xs,
-  },
-  textInput: {
-    backgroundColor: colors.inputBg,
-    color: colors.textPrimary,
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: colors.inputBorder,
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  textInputFocused: {
-    borderColor: colors.primary,
-    shadowColor: colors.primary,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-  },
-  passwordInputContainer: {
+  labelRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: spacing.xs,
+  },
+  inputLabel: {
+    color: colors.textSecondary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  forgotLinkBtn: {
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingLeft: spacing.sm,
+  },
+  forgotLinkText: {
+    color: colors.primary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  inputWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 52,
     backgroundColor: colors.inputBg,
-    borderRadius: 12,
+    borderRadius: radii.lg,
     borderWidth: 1.5,
     borderColor: colors.inputBorder,
+    paddingHorizontal: spacing.md,
+    gap: spacing.sm,
   },
-  passwordInputContainerFocused: {
+  inputWrapperFocused: {
     borderColor: colors.primary,
-    shadowColor: colors.primary,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
   },
-  passwordInput: {
+  textInputField: {
     flex: 1,
     color: colors.textPrimary,
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '600',
+    paddingVertical: 12,
   },
   eyeIconButton: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  errorBox: {
-    backgroundColor: colors.dangerBg,
-    borderWidth: 1,
-    borderColor: colors.danger,
-    borderRadius: 10,
-    padding: 10,
-    marginTop: 4,
-  },
-  errorText: {
-    color: colors.dangerText,
-    fontSize: 12,
-    fontWeight: '700',
-    textAlign: 'center',
-  },
-  submitButton: {
-    backgroundColor: colors.primaryDark,
-    paddingVertical: 14,
-    borderRadius: 12,
+    minWidth: 44,
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: -8,
+  },
+
+  // Error feedback (icon + text, never color alone)
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: isDarkMode ? 'rgba(220, 38, 38, 0.18)' : '#fef2f2',
+    borderWidth: 1,
+    borderColor: isDarkMode ? '#ef4444' : '#fca5a5',
+    borderRadius: radii.lg,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+    marginTop: spacing.xs,
+  },
+  errorText: {
+    flex: 1,
+    color: isDarkMode ? '#fecaca' : '#991b1b',
+    fontSize: 13,
+    fontWeight: '700',
+    lineHeight: 18,
+  },
+
+  // Primary Submit Button (54pt height)
+  submitButton: {
+    minHeight: 54,
+    backgroundColor: colors.primaryDark,
+    borderRadius: radii.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: spacing.sm,
     marginTop: spacing.md,
-    shadowColor: colors.primaryDark,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.4,
-    shadowRadius: 10,
-    elevation: 4,
+  },
+  submitButtonDisabled: {
+    opacity: 0.65,
   },
   submitButtonText: {
     color: '#ffffff',
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '900',
-    letterSpacing: 1,
+    letterSpacing: 0.8,
   },
-  offlineAccessButton: {
-    minHeight: 56,
-    marginTop: spacing.sm,
-    borderRadius: 12,
-    borderWidth: 2,
-    borderColor: colors.danger,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.md,
-  },
-  offlineAccessText: {
-    color: colors.danger,
-    fontSize: 12,
-    fontWeight: '900',
-    letterSpacing: 0.5,
-    textAlign: 'center',
-  },
+
+  // Register Household Row
   registerPrompt: {
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 6,
     marginTop: spacing.md,
     paddingTop: spacing.md,
     borderTopWidth: 1,
     borderTopColor: colors.border,
+    minHeight: 48,
   },
   registerPromptText: {
     color: colors.textSecondary,
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 13.5,
+    fontWeight: '500',
+  },
+  registerLinkBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 6,
   },
   registerLinkText: {
     color: colors.primary,
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: '800',
   },
-  versionText: {
+
+  // Pattern A: Quick Access Roles Section (Below Sign In)
+  quickSection: {
+    marginTop: spacing.xl,
+  },
+  quickHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.md,
+    paddingHorizontal: 2,
+  },
+  quickSectionTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: colors.textSecondary,
+    letterSpacing: 1.1,
+    textTransform: 'uppercase',
+  },
+  quickSectionHint: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textMuted,
+  },
+  quickGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  quickCard: {
+    width: '48.6%',
+    minHeight: 58,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 10,
+    borderRadius: radii.lg,
+    backgroundColor: colors.card,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+  },
+  quickCardSelected: {
+    borderColor: colors.primary,
+    backgroundColor: isDarkMode ? 'rgba(56, 189, 248, 0.12)' : '#f0f9ff',
+  },
+  quickIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickCardTextWrap: {
+    flex: 1,
+  },
+  quickCardTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.textPrimary,
+  },
+  quickCardSub: {
     fontSize: 11,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    marginTop: 1,
+  },
+
+  versionText: {
+    fontSize: 12,
     color: colors.textMuted,
     fontWeight: '600',
     textAlign: 'center',
     marginTop: spacing.xl,
-    letterSpacing: 1.5,
-  },
-
-  // Top right theme toggle button
-  topRightThemeContainer: {
-    position: 'absolute',
-    right: 20,
-    zIndex: 999,
-  },
-  themeToggleBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  themeToggleBtnDark: {
-    backgroundColor: 'rgba(30, 41, 59, 0.85)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
-    shadowColor: '#000',
-  },
-  themeToggleBtnLight: {
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    shadowColor: '#64748b',
+    letterSpacing: 1.2,
   },
 });
 

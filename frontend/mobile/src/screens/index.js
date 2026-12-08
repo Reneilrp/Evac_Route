@@ -2,6 +2,9 @@
 export { default as Onboarding } from './auth/Onboarding';
 export { default as Login } from './auth/Login';
 export { default as ProfileSetup } from './auth/ProfileSetup';
+export { default as ForgotPassword } from './auth/ForgotPassword';
+export { default as ResetPassword } from './auth/ResetPassword';
+export { default as VerifyEmail } from './auth/VerifyEmail';
 
 export { default as EvacMap } from './resident/EvacMap';
 export { default as ReportIncident } from './resident/ReportIncident';
