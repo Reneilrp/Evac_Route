@@ -23,7 +23,7 @@ const getSlides = (colors) => [
     iconBorder: colors.primary,
     title: 'Your Family, Protected',
     subtitle:
-      'Register your household once with a verified email and digital QR code. Shelter staff scan it to check you in immediately — no paperwork, no delays.',
+      'Register your family once to get a digital QR pass. Shelter staff scan it to check you in fast — no paperwork, no delays.',
   },
   {
     icon: Map,
@@ -41,7 +41,7 @@ const getSlides = (colors) => [
     iconBorder: colors.warning,
     title: 'LGU Connected',
     subtitle:
-      'Zamboanga City DRRM & CSWDO teams track family safety status in real time so responders know exactly who is safe and who needs urgent rescue.',
+      'Zamboanga City emergency responders see your family\'s safety status in real time — so they know who is safe and who needs rescue.',
   },
 ];
 

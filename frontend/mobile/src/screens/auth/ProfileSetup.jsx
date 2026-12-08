@@ -275,8 +275,8 @@ export default function ProfileSetup({ navigation }) {
       keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
     >
       <CustomHeader
-        title="Register Family ID"
-        subtitle="Household evacuation credentials"
+        title="Register your family"
+        subtitle="Create your family evacuation pass"
         onBack={() => (step === 2 ? setStep(1) : navigation?.goBack?.())}
       />
 
@@ -288,7 +288,7 @@ export default function ProfileSetup({ navigation }) {
         </View>
         <View style={styles.stepMetaRow}>
           <Text style={styles.stepTitle}>
-            {step === 1 ? 'Account & Recovery Credentials' : 'Household & Evacuation Details'}
+            {step === 1 ? 'Your Account Details' : 'Your Family Details'}
           </Text>
           <Text style={styles.stepCount}>Step {step} of 2</Text>
         </View>
@@ -313,7 +313,7 @@ export default function ProfileSetup({ navigation }) {
         {step === 1 ? (
           <View style={styles.sectionCard}>
             <Text style={styles.sectionHint}>
-              Your email lets you verify your account and recover your family QR code if you switch phones.
+              Add your email so you can recover your family QR pass if you lose or switch phones.
             </Text>
 
             <View style={styles.inputGroup}>
@@ -499,7 +499,7 @@ export default function ProfileSetup({ navigation }) {
         ) : (
           <View style={styles.sectionCard}>
             <Text style={styles.sectionHint}>
-              Used by CSWDO &amp; CDRRMO to reserve rations and calculate safe evacuation routes for your household.
+              Helps evacuation centers prepare enough food and water and guide your family along the safest route.
             </Text>
 
             <View style={[styles.inputGroup, { zIndex: 5000, elevation: 15 }]}>
@@ -516,7 +516,7 @@ export default function ProfileSetup({ navigation }) {
             </View>
 
             <View style={[styles.counterBox, { zIndex: 1, elevation: 1 }]}>
-              <Text style={styles.counterLabel}>Family Headcount</Text>
+              <Text style={styles.counterLabel}>Number of Family Members</Text>
               <View style={styles.counterRow}>
                 <TouchableOpacity
                   onPress={() => {
@@ -526,7 +526,7 @@ export default function ProfileSetup({ navigation }) {
                   style={[styles.circleBtn, styles.circleBtnMinus]}
                   activeOpacity={0.75}
                   accessibilityRole="button"
-                  accessibilityLabel="Decrease family headcount"
+                  accessibilityLabel="Decrease number of family members"
                 >
                   <Minus size={26} color={colors.textPrimary} />
                 </TouchableOpacity>
@@ -541,18 +541,18 @@ export default function ProfileSetup({ navigation }) {
                   style={[styles.circleBtn, styles.circleBtnPlus]}
                   activeOpacity={0.75}
                   accessibilityRole="button"
-                  accessibilityLabel="Increase family headcount"
+                  accessibilityLabel="Increase number of family members"
                 >
                   <Plus size={26} color="#ffffff" />
                 </TouchableOpacity>
               </View>
               <Text style={styles.helperText}>
-                Reserves accurate food, water, and shelter space for your household.
+                Helps shelters prepare enough food, water, and space for everyone in your family.
               </Text>
             </View>
 
             <View style={[styles.inputGroup, { marginBottom: 4 }]}>
-              <Text style={styles.label}>Primary Evacuation Transport</Text>
+              <Text style={styles.label}>How will your family evacuate?</Text>
               <View style={styles.transportGrid}>
                 {TRANSPORT_OPTIONS.map((opt) => {
                   const IconComp = opt.icon;
@@ -591,7 +591,7 @@ export default function ProfileSetup({ navigation }) {
 
         {step === 1 ? (
           <PrimaryButton
-            title="CONTINUE TO HOUSEHOLD INFO"
+            title="NEXT: FAMILY DETAILS"
             onPress={handleNextStep}
             variant="primary"
             size="large"
@@ -610,7 +610,7 @@ export default function ProfileSetup({ navigation }) {
 
             <View style={styles.primaryStepWrap}>
               <PrimaryButton
-                title={loading ? 'CREATING ID...' : 'REGISTER & GENERATE QR'}
+                title={loading ? 'REGISTERING...' : 'REGISTER & GET FAMILY QR'}
                 onPress={handleRegister}
                 loading={loading}
                 disabled={loading}

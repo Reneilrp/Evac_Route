@@ -150,8 +150,8 @@ export default function VerifyEmail({ navigation, route }) {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <CustomHeader
-        title="Verify Email"
-        subtitle="Protect & recover your Family ID"
+        title="Verify Your Email"
+        subtitle="Keep your family pass backed up"
         onBack={handleEmergencyBypass}
       />
 
@@ -169,7 +169,7 @@ export default function VerifyEmail({ navigation, route }) {
 
         <Text style={styles.title}>Verify your email address</Text>
         <Text style={styles.subtitle}>
-          Verifying ensures you can recover your household QR code and sign in from another device if your phone is lost during an evacuation.
+          Verify your email so you can recover your family QR pass and sign in on another phone if yours is lost.
         </Text>
 
         <View style={styles.card}>

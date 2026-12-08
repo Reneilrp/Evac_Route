@@ -72,8 +72,8 @@ export default function ForgotPassword({ navigation, route }) {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <CustomHeader
-        title="Reset Password"
-        subtitle="Email verification code"
+        title="Forgot Password"
+        subtitle="Recover your account"
         onBack={() => navigation.goBack()}
       />
 
@@ -91,11 +91,11 @@ export default function ForgotPassword({ navigation, route }) {
 
         <Text style={styles.title}>Forgot your password?</Text>
         <Text style={styles.subtitle}>
-          Enter the email linked to your Evac-Route account. We&apos;ll send a 6-digit verification code via email to reset your password.
+          Enter the email you used to register. We&apos;ll send a 6-digit code so you can create a new password.
         </Text>
 
         <View style={styles.card}>
-          <Text style={styles.label}>Account Email Address</Text>
+          <Text style={styles.label}>Your Email Address</Text>
           <Pressable
             onPress={() => inputRef.current?.focus()}
             style={[styles.inputRow, error && styles.inputRowError]}

@@ -12,7 +12,7 @@
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;background-color:#1e293b;border-radius:16px;border:1px solid #334155;overflow:hidden;">
           <tr>
             <td style="background-color:#059669;padding:24px 28px;">
-              <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:2px;text-transform:uppercase;color:#d1fae5;">Household ID &amp; Verification</p>
+              <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:2px;text-transform:uppercase;color:#d1fae5;">Family Account Verification</p>
               <h1 style="margin:6px 0 0;font-size:22px;font-weight:900;letter-spacing:1.5px;color:#ffffff;">EVAC-ROUTE</h1>
             </td>
           </tr>
@@ -20,7 +20,7 @@
             <td style="padding:28px;">
               <p style="margin:0 0 12px;font-size:16px;font-weight:700;color:#f8fafc;">Welcome, {{ $recipientName }}!</p>
               <p style="margin:0 0 22px;font-size:14px;line-height:1.6;color:#cbd5e1;">
-                Verify your email address so you can recover your household account and digital evacuation QR code from any phone during an emergency.
+                Verify your email address so you can recover your family QR pass and sign in from another phone during an emergency.
               </p>
 
               <div style="background-color:#0f172a;border:2px solid #10b981;border-radius:12px;padding:20px;text-align:center;margin:0 0 22px;">
@@ -32,12 +32,12 @@
 
               @if($barangay || $qrCodeHash)
               <div style="background-color:#0f172a;border:1px solid #334155;border-radius:10px;padding:14px 16px;margin:0 0 20px;">
-                <p style="margin:0 0 8px;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#94a3b8;">Saved Household Reference</p>
+                <p style="margin:0 0 8px;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#94a3b8;">Your Family Evacuation Pass</p>
                 @if($barangay)
                 <p style="margin:0 0 4px;font-size:13px;color:#e2e8f0;"><strong>Barangay:</strong> {{ $barangay }}</p>
                 @endif
                 @if($qrCodeHash)
-                <p style="margin:0;font-size:13px;color:#e2e8f0;"><strong>Evacuation ID:</strong> <code style="color:#38bdf8;">{{ $qrCodeHash }}</code></p>
+                <p style="margin:0;font-size:13px;color:#e2e8f0;"><strong>Family QR Code ID:</strong> <code style="color:#38bdf8;">{{ $qrCodeHash }}</code></p>
                 @endif
               </div>
               @endif

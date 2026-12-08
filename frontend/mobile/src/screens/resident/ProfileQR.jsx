@@ -212,14 +212,14 @@ export default function ProfileQR({ navigation }) {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 }}>
               <WifiOff size={20} color={isDarkMode ? '#f87171' : '#dc2626'} />
               <Text style={{ fontSize: 15, fontWeight: '900', color: isDarkMode ? '#fecaca' : '#991b1b', flex: 1 }}>
-                Offline Emergency Guest Mode
+                Browsing as Offline Guest
               </Text>
             </View>
             <Text style={{ fontSize: 13, color: isDarkMode ? '#fca5a5' : '#b91c1c', lineHeight: 19, marginBottom: 12 }}>
-              Sign in or register your household to get an official CSWDO QR pass for evacuation center check-in and relief rations.
+              Sign in or register your family to get a QR pass for fast shelter check-in and relief supplies.
             </Text>
             <PrimaryButton
-              title="SIGN IN / REGISTER FAMILY ID"
+              title="SIGN IN OR REGISTER YOUR FAMILY"
               onPress={logout}
               variant="danger"
               size="medium"
@@ -255,10 +255,10 @@ export default function ProfileQR({ navigation }) {
             </View>
             <View style={{ flex: 1 }}>
               <Text style={{ fontSize: 13.5, fontWeight: '800', color: isDarkMode ? '#fde68a' : '#92400e' }}>
-                Verify Email for Account Recovery
+                Verify your email
               </Text>
               <Text style={{ fontSize: 12, color: isDarkMode ? '#fcd34d' : '#b45309', marginTop: 2 }}>
-                Tap to confirm your email via 6-digit code
+                Back up your family QR pass in case you switch phones
               </Text>
             </View>
             <ChevronRight size={18} color={isDarkMode ? '#fbbf24' : '#d97706'} />

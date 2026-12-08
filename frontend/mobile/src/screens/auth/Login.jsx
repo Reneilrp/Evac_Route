@@ -163,7 +163,7 @@ export default function Login({ navigation, route }) {
   const handleLoginSubmit = async () => {
     if (isLoggingInRef.current || loading) return;
     if (!email.trim()) {
-      setError('Please enter your email, phone number, or staff identifier.');
+      setError('Please enter your email or mobile number.');
       safeHaptic(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error));
       return;
     }
@@ -221,7 +221,7 @@ export default function Login({ navigation, route }) {
                 <View style={styles.brandMetaRow}>
                   <Text style={styles.brandCity}>ZAMBOANGA CITY</Text>
                   <View style={styles.brandDot} />
-                  <Text style={styles.brandSub}>DRRM System</Text>
+                  <Text style={styles.brandSub}>Emergency Evacuation</Text>
                 </View>
               </View>
             </View>
@@ -260,7 +260,7 @@ export default function Login({ navigation, route }) {
             </View>
             <View style={styles.offlineTextWrap}>
               <Text style={styles.offlineTitle}>OPEN OFFLINE EMERGENCY MAP</Text>
-              <Text style={styles.offlineSubtitle}>No login required • Cached shelters &amp; safe routes</Text>
+              <Text style={styles.offlineSubtitle}>No login needed • View nearby shelters &amp; safe routes offline</Text>
             </View>
             <ChevronRight size={20} color={isDarkMode ? '#fca5a5' : '#dc2626'} />
           </TouchableOpacity>
@@ -284,7 +284,7 @@ export default function Login({ navigation, route }) {
           <View style={styles.card}>
             <Text style={styles.cardHeading}>Sign In</Text>
             <Text style={styles.cardSubheading}>
-              Access your household QR ID or LGU responder console.
+              Sign in to access your family QR pass, safe routes, and alerts.
             </Text>
 
             <View style={styles.formSection}>
@@ -417,15 +417,15 @@ export default function Login({ navigation, route }) {
               </TouchableOpacity>
 
               <View style={styles.registerPrompt}>
-                <Text style={styles.registerPromptText}>Need to evacuate household?</Text>
+                <Text style={styles.registerPromptText}>New to Evac-Route?</Text>
                 <TouchableOpacity
                   onPress={() => navigation.navigate('SetupProfile')}
                   activeOpacity={0.7}
                   style={styles.registerLinkBtn}
                   accessibilityRole="button"
-                  accessibilityLabel="Register household as IDP"
+                  accessibilityLabel="Register your family"
                 >
-                  <Text style={styles.registerLinkText}>Register Family ID</Text>
+                  <Text style={styles.registerLinkText}>Register your family</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -434,8 +434,8 @@ export default function Login({ navigation, route }) {
           {/* Pattern A: Preserved Quick Action Users (Clean 2x3 Icon Card Grid Below Sign In) */}
           <View style={styles.quickSection}>
             <View style={styles.quickHeaderRow}>
-              <Text style={styles.quickSectionTitle}>Quick Access Roles</Text>
-              <Text style={styles.quickSectionHint}>Tap to fill credentials</Text>
+              <Text style={styles.quickSectionTitle}>Quick Access Roles (Testing)</Text>
+              <Text style={styles.quickSectionHint}>Tap to fill</Text>
             </View>
 
             <View style={styles.quickGrid}>

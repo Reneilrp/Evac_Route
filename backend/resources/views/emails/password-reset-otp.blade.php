@@ -12,7 +12,7 @@
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;background-color:#1e293b;border-radius:16px;border:1px solid #334155;overflow:hidden;">
           <tr>
             <td style="background-color:#0284c7;padding:24px 28px;">
-              <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:2px;text-transform:uppercase;color:#e0f2fe;">Zamboanga City DRRM</p>
+              <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:2px;text-transform:uppercase;color:#e0f2fe;">Zamboanga City • Emergency Evacuation</p>
               <h1 style="margin:6px 0 0;font-size:22px;font-weight:900;letter-spacing:1.5px;color:#ffffff;">EVAC-ROUTE</h1>
             </td>
           </tr>

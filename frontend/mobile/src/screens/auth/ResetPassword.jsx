@@ -134,8 +134,8 @@ export default function ResetPassword({ navigation, route }) {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <CustomHeader
-        title="Verify & Set Password"
-        subtitle="Enter 6-digit email code"
+        title="Create New Password"
+        subtitle="Enter the 6-digit code"
         onBack={() => navigation.goBack()}
       />
 
@@ -149,7 +149,7 @@ export default function ResetPassword({ navigation, route }) {
       >
         <Text style={styles.title}>Check your inbox</Text>
         <Text style={styles.subtitle}>
-          If an account matches <Text style={styles.emailHighlight}>{email}</Text>, we sent a 6-digit code valid for 10 minutes.
+          We sent a 6-digit code to <Text style={styles.emailHighlight}>{email}</Text> if it matches an account. The code expires in 10 minutes.
         </Text>
 
         <View style={styles.card}>
@@ -265,7 +265,7 @@ export default function ResetPassword({ navigation, route }) {
 
           <View style={{ marginTop: spacing.lg }}>
             <PrimaryButton
-              title={loading ? 'UPDATING PASSWORD...' : 'UPDATE PASSWORD'}
+              title={loading ? 'SAVING PASSWORD...' : 'SAVE NEW PASSWORD'}
               onPress={handleResetSubmit}
               loading={loading}
               disabled={loading}
