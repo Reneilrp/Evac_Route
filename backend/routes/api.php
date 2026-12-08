@@ -25,9 +25,9 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 // --- PUBLIC ROUTES (No Auth Required) ---
-$loginThrottle = app()->environment('testing') ? 'throttle:5,1' : 'throttle:15,1';
-$otpSendThrottle = app()->environment('testing') ? 'throttle:10,1' : 'throttle:5,5';
-$otpVerifyThrottle = app()->environment('testing') ? 'throttle:20,1' : 'throttle:10,5';
+$loginThrottle = app()->environment('testing') ? 'throttle:5,1,login' : 'throttle:15,1,login';
+$otpSendThrottle = app()->environment('testing') ? 'throttle:10,1,otp_send' : 'throttle:5,5,otp_send';
+$otpVerifyThrottle = app()->environment('testing') ? 'throttle:20,1,otp_verify' : 'throttle:10,5,otp_verify';
 Route::post('/login', [AuthController::class, 'login'])->middleware($loginThrottle);
 Route::post('/register/family', [AuthController::class, 'registerFamily'])->middleware($loginThrottle);
 Route::post('/auth/forgot-password', [AuthController::class, 'forgotPassword'])->middleware($otpSendThrottle);

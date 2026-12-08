@@ -166,9 +166,20 @@ export const AuthProvider = ({ children }) => {
       return { success: true, user: nextUser };
     } catch (error) {
       console.error('Credential login failed:', error.message);
+      const status = error.response?.status;
+      let message = error.response?.data?.message;
+      if (!message) {
+        if (!error.response) {
+          message = 'Unable to reach server. Please check your internet connection and try again.';
+        } else if (status === 429) {
+          message = 'Too many login attempts. Please wait a minute and try again.';
+        } else {
+          message = 'Login failed. Please check your email and password.';
+        }
+      }
       return {
         success: false,
-        message: error.response?.data?.message || 'Login failed. Please check your credentials.',
+        message,
       };
     }
   };

@@ -236,8 +236,20 @@ if $RUN_OTA; then
   fi
 
   FINAL_OTA_MSG="${OTA_MSG:-$(git log -1 --pretty=%s)}"
+  echo "   -> Forcing production cloud API/WebSocket env (https://evacroute.app) so local dev .env never leaks into OTA..."
   echo "   -> Pushing OTA to EAS branch 'preview' (environment: 'preview', message: \"$FINAL_OTA_MSG\")..."
-  run_cmd bash -c "cd '$PROJECT_ROOT/frontend/mobile' && eas update --branch preview --environment preview --message \"\$1\" --non-interactive" _ "$FINAL_OTA_MSG"
+  run_cmd bash -c "cd '$PROJECT_ROOT/frontend/mobile' && \
+    API_BASE_URL='https://evacroute.app/api' \
+    EXPO_PUBLIC_API_URL='https://evacroute.app/api' \
+    EXPO_PUBLIC_WEB_URL='https://evacroute.app' \
+    EXPO_PUBLIC_ECHO_HOST='evacroute.app' \
+    EXPO_PUBLIC_ECHO_PORT='443' \
+    EXPO_PUBLIC_ECHO_SCHEME='https' \
+    EXPO_PUBLIC_REVERB_APP_KEY='evac-route-key' \
+    EXPO_PUBLIC_REVERB_HOST='evacroute.app' \
+    EXPO_PUBLIC_REVERB_PORT='443' \
+    EXPO_PUBLIC_REVERB_SCHEME='https' \
+    eas update --branch preview --environment preview --message \"\$1\" --non-interactive" _ "$FINAL_OTA_MSG"
   echo "✅ EAS OTA update published to preview."
 else
   echo ""
