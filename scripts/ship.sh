@@ -5,14 +5,14 @@
 #
 # Usage:
 #   ./scripts/ship.sh -m "feat: update auth flow"
-#   ./scripts/ship.sh -m "fix: login copy" --ota preview
-#   ./scripts/ship.sh --sync-env --ota preview
-#   ./scripts/ship.sh --ota all --ota-message "Resident auth copy & OTP update"
-#   ./scripts/ship.sh --dry-run --sync-env --ota preview
+#   ./scripts/ship.sh -m "fix: login copy" --ota
+#   ./scripts/ship.sh --sync-env --ota
+#   ./scripts/ship.sh --ota --ota-message "Resident auth copy & OTP update"
+#   ./scripts/ship.sh --dry-run --sync-env --ota
 #
 # Options:
 #   -m, --message <msg>      Git commit message (if working tree has changes)
-#   --ota [branch]           Publish EAS OTA update (preview | production | all)
+#   --ota                    Publish Expo EAS OTA update to 'preview' branch/environment
 #   --ota-message <msg>      Custom EAS update message (defaults to commit msg)
 #   --sync-env               Sync backend/.env.production -> VM backend/.env (with backup)
 #   --no-tests               Skip pre-flight backend & mobile test suites
@@ -30,7 +30,7 @@ REMOTE_PATH="${REMOTE_PATH:-/var/www/evac_route}"
 LIVE_PING_URL="${LIVE_PING_URL:-https://evacroute.app/api/ping}"
 
 COMMIT_MSG=""
-OTA_BRANCH=""
+RUN_OTA=false
 OTA_MSG=""
 SYNC_ENV=false
 RUN_TESTS=true
@@ -50,11 +50,11 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --ota)
-      if [[ $# -gt 1 && "${2}" != -* ]]; then
-        OTA_BRANCH="$2"
+      RUN_OTA=true
+      # Backwards-compatible: ignore optional "preview" arg if passed
+      if [[ $# -gt 1 && "${2}" == "preview" ]]; then
         shift 2
       else
-        OTA_BRANCH="preview"
         shift 1
       fi
       ;;
@@ -114,7 +114,7 @@ echo "   Mobile Version: v${MOBILE_VERSION} (runtimeVersion: ${MOBILE_VERSION}, 
 echo "   Tests:          $RUN_TESTS"
 echo "   Sync Prod .env: $SYNC_ENV"
 echo "   Server Deploy:  $RUN_DEPLOY"
-echo "   EAS OTA:        ${OTA_BRANCH:-none}"
+echo "   EAS OTA:        $($RUN_OTA && echo "preview" || echo "none")"
 echo "   Dry Run:        $DRY_RUN"
 echo "=========================================================="
 
@@ -222,13 +222,13 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# [5/5] Optional Expo EAS OTA Update (JS/UI updates without rebuilding APK)
+# [5/5] Optional Expo EAS OTA Update (preview channel/environment only)
 # ------------------------------------------------------------------------------
-if [[ -n "$OTA_BRANCH" ]]; then
+if $RUN_OTA; then
   echo ""
-  echo "📱 [5/5] Publishing Expo EAS OTA Update..."
+  echo "📱 [5/5] Publishing Expo EAS OTA Update (preview)..."
   echo "   ⚠️  Reminder: app.json uses runtimeVersion policy 'appVersion' (v${MOBILE_VERSION})."
-  echo "   Only installed APKs built with v${MOBILE_VERSION} on the matching channel will receive this OTA."
+  echo "   Only installed APKs built with v${MOBILE_VERSION} on 'preview' will receive this OTA."
 
   if ! command -v eas >/dev/null 2>&1; then
     echo "❌ 'eas' CLI not found. Install with: npm install -g eas-cli"
@@ -236,23 +236,12 @@ if [[ -n "$OTA_BRANCH" ]]; then
   fi
 
   FINAL_OTA_MSG="${OTA_MSG:-$(git log -1 --pretty=%s)}"
-
-  publish_ota() {
-    local branch="$1"
-    echo "   -> Pushing OTA to EAS branch '$branch' (message: \"$FINAL_OTA_MSG\")..."
-    run_cmd bash -c "cd '$PROJECT_ROOT/frontend/mobile' && eas update --branch '$branch' --message \"\$1\" --non-interactive" _ "$FINAL_OTA_MSG"
-  }
-
-  if [[ "$OTA_BRANCH" == "all" ]]; then
-    publish_ota "preview"
-    publish_ota "production"
-  else
-    publish_ota "$OTA_BRANCH"
-  fi
-  echo "✅ EAS OTA update published."
+  echo "   -> Pushing OTA to EAS branch 'preview' (environment: 'preview', message: \"$FINAL_OTA_MSG\")..."
+  run_cmd bash -c "cd '$PROJECT_ROOT/frontend/mobile' && eas update --branch preview --environment preview --message \"\$1\" --non-interactive" _ "$FINAL_OTA_MSG"
+  echo "✅ EAS OTA update published to preview."
 else
   echo ""
-  echo "⏩ [5/5] Skipping EAS OTA update (pass --ota preview | --ota production | --ota all)."
+  echo "⏩ [5/5] Skipping EAS OTA update (pass --ota to publish to preview)."
 fi
 
 echo ""
