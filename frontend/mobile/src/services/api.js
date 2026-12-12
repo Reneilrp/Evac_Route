@@ -53,11 +53,14 @@ api.interceptors.response.use(
     const status = error.response?.status;
     const errorCode = error.response?.data?.code;
     const requestUrl = String(error.config?.url || '');
+    const hadAuthHeader = Boolean(
+      error.config?.headers?.Authorization || error.config?.headers?.authorization
+    );
     const isPublicAuthRequest = PUBLIC_AUTH_PATHS.some((path) => requestUrl.includes(path));
 
     const isSessionInvalid =
-      status === 401 ||
-      (status === 403 && errorCode === 'account_deactivated');
+      hadAuthHeader &&
+      (status === 401 || (status === 403 && errorCode === 'account_deactivated'));
 
     if (isSessionInvalid && !isPublicAuthRequest && !isHandlingAuthFailure) {
       isHandlingAuthFailure = true;

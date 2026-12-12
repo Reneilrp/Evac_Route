@@ -18,6 +18,7 @@ import DestinationProximityModal from '../../components/map/modals/DestinationPr
 import EarthquakeWarningModal from '../../components/map/modals/EarthquakeWarningModal';
 import PinLocationDetailsModal from '../../components/map/modals/PinLocationDetailsModal';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
 import { useActiveSos } from '../../context/ActiveSosContext';
 import ResidentRescueHud from '../../components/rescue/ResidentRescueHud';
 import QuickEmergency911Modal from '../../components/common/QuickEmergency911Modal';
@@ -84,6 +85,8 @@ if (MAPBOX_TOKEN) {
 }
 
 export default function EvacMap({ navigation, route }) {
+  const { user: authUser } = useAuth();
+  const isOfflineGuest = Boolean(authUser?.offlineGuest);
   const { colors, isDarkMode } = useTheme();
   const styles = useThemedStyles(getStyles);
   const insets = useSafeAreaInsets();
@@ -352,9 +355,22 @@ export default function EvacMap({ navigation, route }) {
   }, []);
 
   // Poll Consolidated Resident Map Data every 30 seconds (active shelters + active hazards)
+  // Offline Emergency Guests use public endpoints when online and SQLite cache when offline
   const { data: mapData, isLoading: isLoadingMap, isError: isMapError } = useQuery({
-    queryKey: ['resident-map-data'],
-    queryFn: () => api.get('/resident/map-data').then(res => res.data),
+    queryKey: ['resident-map-data', isOfflineGuest ? 'guest' : 'auth'],
+    queryFn: async () => {
+      if (isOfflineGuest) {
+        const [sheltersRes, hazardsRes] = await Promise.all([
+          api.get('/shelters/active'),
+          api.get('/hazards'),
+        ]);
+        return {
+          shelters: sheltersRes.data?.data ?? sheltersRes.data ?? [],
+          hazards: hazardsRes.data?.data ?? hazardsRes.data ?? [],
+        };
+      }
+      return api.get('/resident/map-data').then(res => res.data);
+    },
     refetchInterval: 30000,
     staleTime: 20000,
     retry: 1

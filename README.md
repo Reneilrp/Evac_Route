@@ -108,6 +108,37 @@ npm run dev
 
 ---
 
+## ✅ Automated Verification & Defense Test Suite
+
+Run all 5 automated mobile routing, earthquake open-field safe-zone, offline TOTP QR security, tactical rescue router, and Zamboanga geospatial verification suites with one command from the project root:
+
+```bash
+bash scripts/verify_defense_tests.sh
+```
+
+Or run individual verification suites directly:
+
+```bash
+# 1. A* Earthquake open-field exclusion (excludes covered courts & buildings)
+node frontend/mobile/src/utils/astarRouter.facility.test.mjs
+
+# 2. CDRRMO hazard-specific safe zones (earthquake, flood elevation, custom safe-zone override)
+node --test frontend/mobile/src/utils/astarRouter.test.js
+
+# 3. Offline 5-second rotating HMAC-SHA256 TOTP QR & anti-replay verification
+node frontend/mobile/src/utils/totpQr.test.mjs
+
+# 4. Tactical rescue fleet router (boat/4x4 flood penetrability & roadblock detours)
+node frontend/mobile/src/utils/tacticalRescueRouter.test.mjs
+
+# 5. Zamboanga City geo bounds, barangay lookup & road hazard corridors
+node frontend/mobile/src/utils/zamboangaGeo.test.mjs
+```
+
+> 📋 **Defense Demo & Verification Cheat-Sheet:** See [DEFENSE_VERIFICATION_AND_DEMO_GUIDE.md](DEFENSE_VERIFICATION_AND_DEMO_GUIDE.md) for the live demo flow, ZCDRRMO before/after summary, and verified testing metrics.
+
+---
+
 ## 🗺 System Architecture
 The system utilizes a **monolithic backend** providing a highly-concurrent RESTful API and WebSocket broadcast events. Database transactions utilize **pessimistic row locking** to prevent race conditions during mass evacuation check-ins. The **Mobile app** acts as an offline-first node, computing escape routes locally via an A* graph algorithm using `expo-sqlite`, while the **Web dashboard** provides real-time administrative command capabilities.
 
