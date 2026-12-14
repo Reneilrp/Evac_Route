@@ -25,10 +25,18 @@ echo "[4/5] Tactical Rescue Router & Roadblock Detours (tacticalRescueRouter.tes
 node "$UTILS_DIR/tacticalRescueRouter.test.mjs"
 
 echo ""
-echo "[5/5] Zamboanga Geo, Barangay Lookup & Corridor Lines (zamboangaGeo.test.mjs)"
+echo "[5/7] Zamboanga Geo, Barangay Lookup & Corridor Lines (zamboangaGeo.test.mjs)"
 node "$UTILS_DIR/zamboangaGeo.test.mjs"
 
 echo ""
+echo "[6/7] Offline Route Freshness & 5-Minute Stale Trigger (routeFreshness.test.mjs)"
+node "$UTILS_DIR/routeFreshness.test.mjs"
+
+echo ""
+echo "[7/7] A* vs. Dijkstra Algorithmic Comparison (routingComparison.test.mjs)"
+node "$UTILS_DIR/routingComparison.test.mjs"
+
+echo ""
 echo "=================================================================="
-echo " ALL 5 AUTOMATED VERIFICATION SUITES PASSED (100%)"
+echo " ALL 7 AUTOMATED VERIFICATION SUITES PASSED (100%)"
 echo "=================================================================="
