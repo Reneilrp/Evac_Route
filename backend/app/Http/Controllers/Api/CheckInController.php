@@ -196,7 +196,7 @@ class CheckInController extends Controller
                                 if ($rationItem->allocation_type === 'per_family') {
                                     $multiplier = 1;
                                 } elseif ($rationItem->allocation_type === 'per_female') {
-                                    $femaleCount = (int) ($family->female_count ?? ceil((int) $family->headcount / 2));
+                                    $femaleCount = $family->resolveFemaleRationCount((int) $family->headcount);
                                     $multiplier = max(1, $femaleCount);
                                 } else {
                                     $multiplier = max(1, (int) $family->headcount);
@@ -321,7 +321,7 @@ class CheckInController extends Controller
                         if ($rationItem->allocation_type === 'per_family') {
                             $multiplier = 1;
                         } elseif ($rationItem->allocation_type === 'per_female') {
-                            $femaleCount = (int) ($family->female_count ?? ceil($effectiveHeadcount / 2));
+                            $femaleCount = $family->resolveFemaleRationCount($effectiveHeadcount);
                             $multiplier = max(1, $femaleCount);
                         } else {
                             $multiplier = $effectiveHeadcount;

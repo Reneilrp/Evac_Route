@@ -54,6 +54,22 @@ class FamilyProfile extends Model
         return $this->hasMany(EvacuationLog::class);
     }
 
+    /**
+     * Resolve effective female count for per-female relief allocations (e.g. dignity kits).
+     * Uses explicit disaggregated demographic profile when recorded; falls back to ceil(headcount / 2)
+     * when neither male_count nor female_count has been entered yet.
+     */
+    public function resolveFemaleRationCount(?int $presentHeadcount = null): int
+    {
+        $headcount = max(1, (int) ($presentHeadcount ?? $this->headcount ?? 1));
+        $hasDisaggregatedSex = ((int) ($this->male_count ?? 0) > 0 || (int) ($this->female_count ?? 0) > 0);
+        if ($hasDisaggregatedSex) {
+            return min($headcount, max(0, (int) $this->female_count));
+        }
+
+        return (int) ceil($headcount / 2);
+    }
+
     public static function verifyTotpPayload($payload, $lock = false)
     {
         $payload = trim((string) $payload);

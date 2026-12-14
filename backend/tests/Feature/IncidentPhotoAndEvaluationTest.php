@@ -71,8 +71,8 @@ test('submitting more than 4 photos returns validation error', function () {
 test('evaluates incident area as frequent hotspot when multiple reports exist in 250m radius', function () {
     $resident = User::factory()->create(['role' => 'resident']);
 
-    // Create 3 existing incidents in the same area (6.9126, 122.0729)
-    PendingIncident::create([
+    // Create 2 historical prior flood reports in the same area (outside the 60-min active merge window)
+    $r1 = PendingIncident::create([
         'reported_by' => $resident->id,
         'name' => 'Report 1',
         'latitude' => 6.9125,
@@ -81,8 +81,9 @@ test('evaluates incident area as frequent hotspot when multiple reports exist in
         'severity_level' => 'high',
         'status' => 'pending',
     ]);
+    $r1->forceFill(['created_at' => now()->subDays(2), 'updated_at' => now()->subDays(2)])->save();
 
-    PendingIncident::create([
+    $r2 = PendingIncident::create([
         'reported_by' => $resident->id,
         'name' => 'Report 2',
         'latitude' => 6.9127,
@@ -91,6 +92,7 @@ test('evaluates incident area as frequent hotspot when multiple reports exist in
         'severity_level' => 'medium',
         'status' => 'approved',
     ]);
+    $r2->forceFill(['created_at' => now()->subDay(), 'updated_at' => now()->subDay()])->save();
 
     // Submit 3rd report in the same area
     $response = $this->actingAs($resident)

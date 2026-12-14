@@ -561,12 +561,22 @@ class IncidentController extends Controller
         $sameTypeCount = 0;
         $nearbySosCount = 0;
 
+        if ($excludeId) {
+            $selfIncident = PendingIncident::find($excludeId);
+            if ($selfIncident && (int) ($selfIncident->report_count ?? 1) > 1) {
+                $extraCompiled = (int) $selfIncident->report_count - 1;
+                $nearbyCount += $extraCompiled;
+                $sameTypeCount += $extraCompiled;
+            }
+        }
+
         foreach ($allIncidents as $item) {
             $dist = $this->haversine($lat, $lon, (float) $item->latitude, (float) $item->longitude);
             if ($dist <= $radiusMeters) {
-                $nearbyCount++;
+                $weight = max(1, (int) ($item->report_count ?? 1));
+                $nearbyCount += $weight;
                 if (strtolower($item->hazard_type) === strtolower($hazardType)) {
-                    $sameTypeCount++;
+                    $sameTypeCount += $weight;
                 }
                 if (strtolower($item->hazard_type) === 'sos' || str_starts_with($item->name, 'EMERGENCY SOS:') || !empty($item->modifiers)) {
                     $nearbySosCount++;
