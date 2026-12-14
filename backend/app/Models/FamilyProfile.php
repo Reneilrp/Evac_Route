@@ -5,9 +5,33 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Model;
 
-#[Fillable(['user_id', 'headcount', 'contact_number', 'barangay', 'qr_code_hash', 'transportation_mode'])]
+#[Fillable([
+    'user_id',
+    'headcount',
+    'head_sex',
+    'male_count',
+    'female_count',
+    'pwd_count',
+    'senior_count',
+    'infant_count',
+    'pregnant_lactating_count',
+    'contact_number',
+    'barangay',
+    'qr_code_hash',
+    'transportation_mode',
+])]
 class FamilyProfile extends Model
 {
+    protected $casts = [
+        'headcount' => 'integer',
+        'male_count' => 'integer',
+        'female_count' => 'integer',
+        'pwd_count' => 'integer',
+        'senior_count' => 'integer',
+        'infant_count' => 'integer',
+        'pregnant_lactating_count' => 'integer',
+    ];
+
     protected $appends = ['name', 'family_name'];
 
     public function getNameAttribute()

@@ -48,8 +48,19 @@ class SitRepController extends Controller
         
         $evacuatedFamiliesCount = $activeEvacLogs->count();
         $evacuatedIndividualsCount = $activeEvacLogs->sum(function ($log) {
-            return $log->familyProfile->headcount ?? 1;
+            return $log->recorded_headcount ?? $log->familyProfile?->headcount ?? 1;
         });
+
+        // Disaggregated demographics for currently checked-in IDPs (DROMIC / CSWDO standard)
+        $populationDemographics = [
+            'male_count' => (int) $activeEvacLogs->sum(fn ($log) => (int) ($log->familyProfile?->male_count ?? 0)),
+            'female_count' => (int) $activeEvacLogs->sum(fn ($log) => (int) ($log->familyProfile?->female_count ?? 0)),
+            'pwd_count' => (int) $activeEvacLogs->sum(fn ($log) => (int) ($log->familyProfile?->pwd_count ?? 0)),
+            'senior_count' => (int) $activeEvacLogs->sum(fn ($log) => (int) ($log->familyProfile?->senior_count ?? 0)),
+            'infant_count' => (int) $activeEvacLogs->sum(fn ($log) => (int) ($log->familyProfile?->infant_count ?? 0)),
+            'pregnant_lactating_count' => (int) $activeEvacLogs->sum(fn ($log) => (int) ($log->familyProfile?->pregnant_lactating_count ?? 0)),
+            'households_with_pwd' => $activeEvacLogs->filter(fn ($log) => (int) ($log->familyProfile?->pwd_count ?? 0) > 0)->count(),
+        ];
 
         // 4. Shelter Capacity & CCCM
         $shelters = Shelter::all();
@@ -128,6 +139,7 @@ class SitRepController extends Controller
                     'evacuated_families_inside_ec' => $evacuatedFamiliesCount,
                     'evacuated_individuals_inside_ec' => $evacuatedIndividualsCount,
                 ],
+                'population_demographics' => $populationDemographics,
                 'cccm_summary' => [
                     'active_evacuation_centers' => $activeSheltersCount,
                     'full_evacuation_centers' => $fullSheltersCount,

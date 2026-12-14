@@ -76,6 +76,13 @@ class AuthController extends Controller
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'headcount' => 'required|integer|min:1|max:50',
+            'head_sex' => 'nullable|in:male,female,other,unspecified',
+            'male_count' => 'nullable|integer|min:0|max:50',
+            'female_count' => 'nullable|integer|min:0|max:50',
+            'pwd_count' => 'nullable|integer|min:0|max:50',
+            'senior_count' => 'nullable|integer|min:0|max:50',
+            'infant_count' => 'nullable|integer|min:0|max:50',
+            'pregnant_lactating_count' => 'nullable|integer|min:0|max:50',
             'contact_number' => ['required', 'string', 'unique:family_profiles,contact_number', 'regex:/^\+?[0-9\s\-]+$/'],
             'barangay' => 'required|string|max:255',
             'transportation_mode' => 'required|in:pedestrian,2_wheel,4_wheel',
@@ -85,6 +92,14 @@ class AuthController extends Controller
             'contact_number.unique' => 'This mobile / contact number is already registered to an existing household.',
             'email.unique' => 'This email address is already registered. Try signing in or resetting your password.',
         ]);
+
+        if ($demoError = $this->validateDemographicBounds((int) $validated['headcount'], $validated)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $demoError,
+                'errors' => ['demographics' => [$demoError]],
+            ], 422);
+        }
 
         $hasRealEmail = ! empty($validated['email']);
         $verificationOtpCode = null;
@@ -106,6 +121,13 @@ class AuthController extends Controller
             $family = FamilyProfile::create([
                 'user_id' => $user->id,
                 'headcount' => $validated['headcount'],
+                'head_sex' => $validated['head_sex'] ?? 'unspecified',
+                'male_count' => (int) ($validated['male_count'] ?? 0),
+                'female_count' => (int) ($validated['female_count'] ?? 0),
+                'pwd_count' => (int) ($validated['pwd_count'] ?? 0),
+                'senior_count' => (int) ($validated['senior_count'] ?? 0),
+                'infant_count' => (int) ($validated['infant_count'] ?? 0),
+                'pregnant_lactating_count' => (int) ($validated['pregnant_lactating_count'] ?? 0),
                 'contact_number' => trim($validated['contact_number']),
                 'barangay' => trim($validated['barangay']),
                 'transportation_mode' => $validated['transportation_mode'],
@@ -820,6 +842,102 @@ class AuthController extends Controller
         return response()->json([
             'status' => 'success',
             'message' => 'Push token registered successfully.',
+        ]);
+    }
+
+    private function validateDemographicBounds(int $headcount, array $data): ?string
+    {
+        $male = (int) ($data['male_count'] ?? 0);
+        $female = (int) ($data['female_count'] ?? 0);
+        if (($male + $female) > $headcount) {
+            return "Male ({$male}) + Female ({$female}) count cannot exceed total household headcount ({$headcount}).";
+        }
+
+        foreach ([
+            'pwd_count' => 'PWD',
+            'senior_count' => 'Senior citizen',
+            'infant_count' => 'Infant',
+            'pregnant_lactating_count' => 'Pregnant / lactating',
+        ] as $field => $label) {
+            $val = (int) ($data[$field] ?? 0);
+            if ($val > $headcount) {
+                return "{$label} count ({$val}) cannot exceed total household headcount ({$headcount}).";
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Resident updates their household profile and disaggregated demographic counts.
+     * Route: PUT|PATCH /api/user/profile  (auth:sanctum)
+     */
+    public function updateFamilyProfile(Request $request)
+    {
+        $user = $request->user();
+        $family = $user->familyProfile;
+
+        if (! $family) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Household profile not found for this account.',
+            ], 404);
+        }
+
+        $validated = $request->validate([
+            'name' => 'nullable|string|max:255',
+            'headcount' => 'nullable|integer|min:1|max:50',
+            'barangay' => 'nullable|string|max:255',
+            'transportation_mode' => 'nullable|in:pedestrian,2_wheel,4_wheel',
+            'head_sex' => 'nullable|in:male,female,other,unspecified',
+            'male_count' => 'nullable|integer|min:0|max:50',
+            'female_count' => 'nullable|integer|min:0|max:50',
+            'pwd_count' => 'nullable|integer|min:0|max:50',
+            'senior_count' => 'nullable|integer|min:0|max:50',
+            'infant_count' => 'nullable|integer|min:0|max:50',
+            'pregnant_lactating_count' => 'nullable|integer|min:0|max:50',
+        ]);
+
+        $effectiveHeadcount = (int) ($validated['headcount'] ?? $family->headcount ?? 1);
+        $mergedCounts = [
+            'male_count' => array_key_exists('male_count', $validated) ? (int) $validated['male_count'] : (int) ($family->male_count ?? 0),
+            'female_count' => array_key_exists('female_count', $validated) ? (int) $validated['female_count'] : (int) ($family->female_count ?? 0),
+            'pwd_count' => array_key_exists('pwd_count', $validated) ? (int) $validated['pwd_count'] : (int) ($family->pwd_count ?? 0),
+            'senior_count' => array_key_exists('senior_count', $validated) ? (int) $validated['senior_count'] : (int) ($family->senior_count ?? 0),
+            'infant_count' => array_key_exists('infant_count', $validated) ? (int) $validated['infant_count'] : (int) ($family->infant_count ?? 0),
+            'pregnant_lactating_count' => array_key_exists('pregnant_lactating_count', $validated) ? (int) $validated['pregnant_lactating_count'] : (int) ($family->pregnant_lactating_count ?? 0),
+        ];
+
+        if ($demoError = $this->validateDemographicBounds($effectiveHeadcount, $mergedCounts)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $demoError,
+                'errors' => ['demographics' => [$demoError]],
+            ], 422);
+        }
+
+        if (! empty($validated['name'])) {
+            $user->update(['name' => trim($validated['name'])]);
+        }
+
+        $family->update(array_merge(
+            array_filter([
+                'headcount' => $effectiveHeadcount,
+                'barangay' => isset($validated['barangay']) ? trim($validated['barangay']) : null,
+                'transportation_mode' => $validated['transportation_mode'] ?? null,
+                'head_sex' => $validated['head_sex'] ?? null,
+            ], fn ($v) => $v !== null),
+            $mergedCounts
+        ));
+
+        $family->refresh();
+        $user->load(['familyProfile', 'assignedRescueUnit', 'rescueUnits', 'assignedShelter']);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Household demographic profile updated successfully.',
+            'data' => $family,
+            'user' => $user,
         ]);
     }
 

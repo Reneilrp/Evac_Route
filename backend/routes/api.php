@@ -115,6 +115,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () use ($otpSendTh
 
     // Resident-Specific Routes
     Route::get('/my-status', [ResidentStatusController::class, 'myStatus']);
+    Route::match(['put', 'patch'], '/user/profile', [AuthController::class, 'updateFamilyProfile']);
     Route::get('/resident/map-data', [BundledApiController::class, 'getResidentMapData']);
     Route::get('/alerts', [BroadcastAlertController::class, 'index']);
     // P2: Store/refresh the Expo Push Token for server-initiated notifications
