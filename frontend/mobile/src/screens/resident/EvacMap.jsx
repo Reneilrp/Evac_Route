@@ -43,6 +43,7 @@ import {
   getDistanceMeters,
 } from '../../services/offlineDb';
 import { calculateOfflineRoute, fetchMapboxDirectionsRoute, determineTargetFacility } from '../../utils/astarRouter';
+import { getRouteFreshnessState, shouldAutoRecalculateRoute } from '../../utils/routeFreshness';
 import {
   MAPBOX_PUBLIC_TOKEN,
   clampToZamboanga,
@@ -117,6 +118,11 @@ export default function EvacMap({ navigation, route }) {
   const [lastRoutingLocation, setLastRoutingLocation] = useState(null);
   const [isRouteBlocked, setIsRouteBlocked] = useState(false);
   const [routeWarnings, setRouteWarnings] = useState([]);
+  const [routeCalculatedAt, setRouteCalculatedAt] = useState(null);
+  const [routeAgeTick, setRouteAgeTick] = useState(() => Date.now());
+  const [routeRefreshNonce, setRouteRefreshNonce] = useState(0);
+  const lastProcessedRefreshNonceRef = useRef(0);
+  const prevOfflineRef = useRef(false);
 
   // Map style switcher (defaults to dark in Dark Mode, standard streets in Light Mode)
   const [overrideStyleMode, setOverrideStyleMode] = useState(null);
@@ -1072,9 +1078,20 @@ export default function EvacMap({ navigation, route }) {
       hazards.length !== (lastHazardsRef.current?.length ?? -1) ||
       hazards.some((h, i) => h.id !== lastHazardsRef.current?.[i]?.id);
 
+    const reconnected = prevOfflineRef.current === true && isOffline === false;
+    prevOfflineRef.current = isOffline;
+    const autoCheck = shouldAutoRecalculateRoute({
+      calculatedAtMs: routeCalculatedAt,
+      nowMs: routeAgeTick,
+      hazardVersionChanged: hazardsChanged,
+      reconnected,
+    });
+
+    const manualRefreshRequested = routeRefreshNonce !== lastProcessedRefreshNonceRef.current;
     let shouldRecalculate = false;
-    if (shelterChanged || hazardsChanged || !lastRoutingLocation || !cachedRoute) {
+    if (shelterChanged || hazardsChanged || !lastRoutingLocation || !cachedRoute || autoCheck.shouldRecalculate || manualRefreshRequested) {
       shouldRecalculate = true;
+      lastProcessedRefreshNonceRef.current = routeRefreshNonce;
     } else {
       const dist = getDistanceMeters(
         activeUserLocation[1],
@@ -1113,6 +1130,7 @@ export default function EvacMap({ navigation, route }) {
 
         if (result && (result.status === 'success' || (result.path && result.path.length > 0))) {
           setCachedRoute(result.path);
+          setRouteCalculatedAt(Date.now());
           setRouteSteps(result.steps || []);
           setCurrentStepIndex(0);
 
@@ -1156,7 +1174,24 @@ export default function EvacMap({ navigation, route }) {
       lastShelterCoordsRef.current = targetShelterCoords;
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isNavigating, activeUserLocation, targetLng, targetLat, hazards, preloadedGraph, transportationMode, activeTargetShelter?.name, cachedRoute, lastRoutingLocation]);
+  }, [isNavigating, activeUserLocation, targetLng, targetLat, hazards, preloadedGraph, transportationMode, activeTargetShelter?.name, cachedRoute, lastRoutingLocation, isOffline, routeAgeTick, routeRefreshNonce]);
+
+  // 30-second route freshness ticker so 5-minute stale offline routes auto-refresh & display age
+  useEffect(() => {
+    if (!isNavigating || !routeCalculatedAt) return undefined;
+    const interval = setInterval(() => setRouteAgeTick(Date.now()), 30_000);
+    return () => clearInterval(interval);
+  }, [isNavigating, routeCalculatedAt]);
+
+  const routeFreshness = useMemo(
+    () => getRouteFreshnessState(routeCalculatedAt, routeAgeTick),
+    [routeCalculatedAt, routeAgeTick]
+  );
+
+  const handleManualRouteRefresh = useCallback(() => {
+    setRouteCalculatedAt(null);
+    setRouteRefreshNonce((n) => n + 1);
+  }, []);
 
   const routeGeoJSON = useMemo(() => {
     return cachedRoute ? {
@@ -1869,6 +1904,57 @@ export default function EvacMap({ navigation, route }) {
       />
 
       {/* ─── FLOATING ACTION CONTROLS, COMPASS & STYLE FAB ─── */}
+      {isNavigating && routeFreshness.status !== 'none' && (isOffline || routeFreshness.isStale || routeFreshness.status === 'aging') && (
+        <View
+          style={{
+            position: 'absolute',
+            top: (insets?.top || 0) + 116,
+            left: 16,
+            right: 16,
+            zIndex: 35,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            backgroundColor: routeFreshness.isStale ? '#F59E0B' : '#0F172A',
+            borderRadius: 14,
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            minHeight: 56,
+            shadowColor: '#000',
+            shadowOpacity: 0.25,
+            shadowRadius: 6,
+            elevation: 6,
+          }}
+        >
+          <Text
+            style={{
+              flex: 1,
+              color: routeFreshness.isStale ? '#0F172A' : '#F8FAFC',
+              fontSize: 13,
+              fontWeight: '700',
+              marginRight: 10,
+            }}
+          >
+            {routeFreshness.label}
+          </Text>
+          <TouchableOpacity
+            onPress={handleManualRouteRefresh}
+            accessibilityLabel="Refresh offline evacuation route"
+            style={{
+              backgroundColor: routeFreshness.isStale ? '#0F172A' : '#0284C7',
+              paddingHorizontal: 14,
+              paddingVertical: 10,
+              borderRadius: 10,
+              minHeight: 44,
+              minWidth: 88,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>Refresh</Text>
+          </TouchableOpacity>
+        </View>
+      )}
       <EvacMapControlButtons
         styles={styles}
         sheetHeightRef={sheetHeightRef}
