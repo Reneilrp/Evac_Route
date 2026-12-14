@@ -4,6 +4,7 @@ import { Download, Search, Filter, Calendar, RotateCcw, Archive, ArchiveRestore 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../../services/api';
 import ConfirmationModal from '../../components/common/ConfirmationModal';
+import SupplyDistributionFilterPanel from '../../components/reports/SupplyDistributionFilterPanel';
 import { showSuccess, showError } from '../../utils/toast';
 
 export default function EvacuationLogs() {
@@ -202,6 +203,12 @@ export default function EvacuationLogs() {
           </div>
         )}
       </div>
+
+      {/* Filterable Per-Evacuation Supply Distribution Report */}
+      <SupplyDistributionFilterPanel
+        title="Supplies Distributed per Evacuation Center & Period"
+        compact
+      />
 
       <div className="bg-white dark:bg-slate-900 rounded-xl shadow-xs border border-slate-200 dark:border-slate-800 overflow-hidden">
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center bg-slate-50/70 dark:bg-slate-950/50">

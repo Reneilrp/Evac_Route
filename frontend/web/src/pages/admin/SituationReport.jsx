@@ -5,6 +5,7 @@ import {
   Users, Home, LifeBuoy, Package, Building2
 } from 'lucide-react';
 import { showSuccess } from '../../utils/toast';
+import SupplyDistributionFilterPanel from '../../components/reports/SupplyDistributionFilterPanel';
 
 export default function SituationReport() {
   const { data: sitrepData, isLoading, isRefetching, refetch } = useQuery({
@@ -290,7 +291,10 @@ export default function SituationReport() {
           </div>
         </div>
 
-        {/* Section 4: Sign-off & Certification */}
+        {/* Section 4: Filterable Supplies Distributed per Evacuation Center */}
+        <SupplyDistributionFilterPanel title="4. Relief Supplies Distributed per Evacuation Center (Filterable)" />
+
+        {/* Section 5: Sign-off & Certification */}
         <div className="pt-8 mt-8 border-t border-slate-200 dark:border-slate-800 print:border-gray-300 grid grid-cols-2 text-center text-xs">
           <div>
             <p className="text-slate-500 dark:text-slate-400 print:text-gray-500 mb-8">Prepared &amp; Verified by:</p>

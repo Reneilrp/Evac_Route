@@ -237,7 +237,8 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () use ($otpSendTh
         Route::post('/rescue/missions/{id}/unarchive', [RescueMissionController::class, 'unarchiveMission'])->whereNumber('id');
         Route::post('/rescue/missions/archive-completed', [RescueMissionController::class, 'archiveCompletedMissions']);
 
-        // 13. System Settings (Readable by all LGU staff and Admin)
+        // 13. System Settings & Per-Evacuation Relief Distribution Report (Readable by all LGU staff and Admin)
+        Route::get('/reports/supplies-distributed', [SitRepController::class, 'suppliesDistributed']);
         Route::get('/settings', [SettingController::class, 'index']);
 
         // Admin Only Settings Mutation
