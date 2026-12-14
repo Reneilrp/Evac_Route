@@ -97,36 +97,48 @@ class IncidentController extends Controller
         $corridorCoordinates = $validated['corridor_coordinates'] ?? null;
         $isSos = $this->isSosIncident($incidentName, $validated['modifiers'] ?? null, $hazardType);
 
-        // Auto-compile non-SOS reports of the same hazard type within 250m and 60 minutes
+        // Auto-compile non-SOS reports of the same hazard type within 250m and 60 minutes (transactional with row locks)
         if (! $isSos) {
-            $candidates = PendingIncident::whereIn('status', ['pending', 'approved'])
-                ->whereNull('archived_at')
-                ->whereNull('merged_into_id')
-                ->whereRaw('LOWER(hazard_type) = ?', [strtolower($hazardType)])
-                ->where('created_at', '>=', now()->subMinutes(self::AUTO_MERGE_WINDOW_MINUTES))
-                ->orderBy('created_at', 'asc')
-                ->get();
+            $mergedResult = DB::transaction(function () use (
+                $validated,
+                $hazardType,
+                $userId,
+                $incidentName,
+                $photoPaths,
+                $radiusMeters
+            ) {
+                $candidates = PendingIncident::whereIn('status', ['pending', 'approved'])
+                    ->whereNull('archived_at')
+                    ->whereNull('merged_into_id')
+                    ->whereRaw('LOWER(hazard_type) = ?', [strtolower($hazardType)])
+                    ->where('created_at', '>=', now()->subMinutes(self::AUTO_MERGE_WINDOW_MINUTES))
+                    ->orderBy('created_at', 'asc')
+                    ->lockForUpdate()
+                    ->get();
 
-            $match = null;
-            $bestDistance = PHP_FLOAT_MAX;
+                $match = null;
+                $bestDistance = PHP_FLOAT_MAX;
 
-            foreach ($candidates as $candidate) {
-                if ($this->isSosIncident((string) $candidate->name, $candidate->modifiers, (string) $candidate->hazard_type)) {
-                    continue;
+                foreach ($candidates as $candidate) {
+                    if ($this->isSosIncident((string) $candidate->name, $candidate->modifiers, (string) $candidate->hazard_type)) {
+                        continue;
+                    }
+                    $distance = $this->haversine(
+                        (float) $validated['latitude'],
+                        (float) $validated['longitude'],
+                        (float) $candidate->latitude,
+                        (float) $candidate->longitude
+                    );
+                    if ($distance <= self::AUTO_MERGE_RADIUS_METERS && $distance < $bestDistance) {
+                        $bestDistance = $distance;
+                        $match = $candidate;
+                    }
                 }
-                $distance = $this->haversine(
-                    (float) $validated['latitude'],
-                    (float) $validated['longitude'],
-                    (float) $candidate->latitude,
-                    (float) $candidate->longitude
-                );
-                if ($distance <= self::AUTO_MERGE_RADIUS_METERS && $distance < $bestDistance) {
-                    $bestDistance = $distance;
-                    $match = $candidate;
-                }
-            }
 
-            if ($match) {
+                if (! $match) {
+                    return null;
+                }
+
                 $existingReporters = is_array($match->reporter_ids) && ! empty($match->reporter_ids)
                     ? $match->reporter_ids
                     : array_values(array_filter([$match->reported_by]));
@@ -176,6 +188,7 @@ class IncidentController extends Controller
 
                 $linkedHazard = Hazard::where('pending_incident_id', $match->id)
                     ->orWhere('id', $match->hazard_id)
+                    ->lockForUpdate()
                     ->first();
 
                 if ($linkedHazard) {
@@ -183,6 +196,16 @@ class IncidentController extends Controller
                         'severity_level' => $escalatedSeverity,
                         'radius_meters' => $expandedRadius,
                     ]);
+                }
+
+                return ['match' => $match->fresh(), 'hazard' => $linkedHazard?->fresh()];
+            });
+
+            if ($mergedResult !== null) {
+                $match = $mergedResult['match'];
+                $linkedHazard = $mergedResult['hazard'];
+
+                if ($linkedHazard) {
                     try {
                         broadcast(new HazardCreated($linkedHazard));
                     } catch (\Throwable $e) {
@@ -638,10 +661,10 @@ class IncidentController extends Controller
             'duplicate_ids.*' => 'required|integer|exists:pending_incidents,id',
         ]);
 
-        $primary = PendingIncident::findOrFail($validated['primary_id']);
+        $primaryId = (int) $validated['primary_id'];
         $duplicateIds = array_values(array_unique(array_filter(
             array_map('intval', $validated['duplicate_ids']),
-            fn ($id) => $id !== (int) $primary->id
+            fn ($id) => $id !== $primaryId
         )));
 
         if (empty($duplicateIds)) {
@@ -651,36 +674,41 @@ class IncidentController extends Controller
             ], 422);
         }
 
-        if ($this->isSosIncident((string) $primary->name, $primary->modifiers, (string) $primary->hazard_type)) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'EMERGENCY SOS distress reports cannot be merged.',
-            ], 422);
-        }
-
-        $duplicates = PendingIncident::whereIn('id', $duplicateIds)
-            ->whereNull('merged_into_id')
-            ->get();
-
-        if ($duplicates->isEmpty()) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'No unmerged duplicate incidents found to consolidate.',
-            ], 422);
-        }
-
-        foreach ($duplicates as $dup) {
-            if ($this->isSosIncident((string) $dup->name, $dup->modifiers, (string) $dup->hazard_type)) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => "Incident #{$dup->id} is an EMERGENCY SOS call and cannot be merged.",
-                ], 422);
-            }
-        }
-
         $reviewerId = $request->user()?->id ?? auth('sanctum')->id() ?? auth()->id();
 
-        DB::transaction(function () use ($primary, $duplicates, $reviewerId) {
+        $txOutcome = DB::transaction(function () use ($primaryId, $duplicateIds, $reviewerId) {
+            $allIds = array_merge([$primaryId], $duplicateIds);
+            sort($allIds);
+            $locked = PendingIncident::whereIn('id', $allIds)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            $primary = $locked->get($primaryId);
+            if (! $primary || $primary->merged_into_id !== null || $primary->status === 'merged') {
+                return ['error' => 'Primary incident has already been merged into another report.', 'status' => 422];
+            }
+
+            if ($this->isSosIncident((string) $primary->name, $primary->modifiers, (string) $primary->hazard_type)) {
+                return ['error' => 'EMERGENCY SOS distress reports cannot be merged.', 'status' => 422];
+            }
+
+            $duplicates = collect($duplicateIds)
+                ->map(fn ($id) => $locked->get($id))
+                ->filter(fn ($dup) => $dup && $dup->merged_into_id === null && $dup->status !== 'merged')
+                ->values();
+
+            if ($duplicates->isEmpty()) {
+                return ['error' => 'No unmerged duplicate incidents found to consolidate.', 'status' => 422];
+            }
+
+            foreach ($duplicates as $dup) {
+                if ($this->isSosIncident((string) $dup->name, $dup->modifiers, (string) $dup->hazard_type)) {
+                    return ['error' => "Incident #{$dup->id} is an EMERGENCY SOS call and cannot be merged.", 'status' => 422];
+                }
+            }
+
             $reporterIds = is_array($primary->reporter_ids) && ! empty($primary->reporter_ids)
                 ? $primary->reporter_ids
                 : array_values(array_filter([$primary->reported_by]));
@@ -772,14 +800,21 @@ class IncidentController extends Controller
                     'radius_meters' => $maxRadius,
                 ]);
             }
+
+            return ['primary' => $primary->fresh(), 'merged_count' => $duplicates->count()];
         });
 
-        $primary->refresh();
+        if (isset($txOutcome['error'])) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $txOutcome['error'],
+            ], $txOutcome['status']);
+        }
 
         return response()->json([
             'status' => 'success',
-            'message' => "Consolidated {$duplicates->count()} duplicate report(s) into Incident #{$primary->id}.",
-            'data' => $primary,
+            'message' => "Consolidated {$txOutcome['merged_count']} duplicate report(s) into Incident #{$txOutcome['primary']->id}.",
+            'data' => $txOutcome['primary'],
         ]);
     }
 

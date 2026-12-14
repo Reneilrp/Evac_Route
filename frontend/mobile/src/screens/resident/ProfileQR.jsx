@@ -66,7 +66,23 @@ export default function ProfileQR({ navigation }) {
   const setTransportationMode = useResidentStore(state => state.setTransportationMode);
   const hapticFeedbackEnabled = useResidentStore(state => state.hapticFeedbackEnabled);
   const setHapticFeedbackEnabled = useResidentStore(state => state.setHapticFeedbackEnabled);
-  const { user, logout } = useAuth();
+  const { user, logout, updateUser } = useAuth();
+
+  const familyObj = user?.family_profile || user?.familyProfile || user?.family || {};
+  const effectiveId = profile?.user_id || user?.id || profile?.id || 1;
+  const effectiveFamilyId = familyObj.id || profile?.family_profile_id || profile?.id || user?.id || 1;
+  const effectiveName = profile?.name || user?.name || 'Resident';
+  const effectiveBarangay = profile?.barangay || familyObj.barangay || 'Tetuan';
+  const effectiveHeadcount = profile?.headcount || familyObj.headcount || 1;
+  const effectiveHeadSex = profile?.head_sex ?? familyObj.head_sex ?? 'unspecified';
+  const effectiveMaleCount = Number(profile?.male_count ?? familyObj.male_count ?? 0);
+  const effectiveFemaleCount = Number(profile?.female_count ?? familyObj.female_count ?? 0);
+  const effectivePwdCount = Number(profile?.pwd_count ?? familyObj.pwd_count ?? 0);
+  const effectiveSeniorCount = Number(profile?.senior_count ?? familyObj.senior_count ?? 0);
+  const effectiveInfantCount = Number(profile?.infant_count ?? familyObj.infant_count ?? 0);
+  const effectivePregnantCount = Number(profile?.pregnant_lactating_count ?? familyObj.pregnant_lactating_count ?? 0);
+  const effectiveTransportMode = transportationMode || profile?.transportation_mode || familyObj.transportation_mode || 'pedestrian';
+  const effectiveQrHash = familyObj.qr_code_hash || qrHash || `hash_${effectiveId}`;
 
   const [isHomeModalOpen, setIsHomeModalOpen] = useState(false);
   const [isTransportModalOpen, setIsTransportModalOpen] = useState(false);
@@ -125,22 +141,6 @@ export default function ProfileQR({ navigation }) {
     );
   };
 
-  const familyObj = user?.family_profile || user?.familyProfile || user?.family || {};
-  const effectiveId = profile?.user_id || user?.id || profile?.id || 1;
-  const effectiveFamilyId = familyObj.id || profile?.family_profile_id || profile?.id || user?.id || 1;
-  const effectiveName = profile?.name || user?.name || 'Resident';
-  const effectiveBarangay = profile?.barangay || familyObj.barangay || 'Tetuan';
-  const effectiveHeadcount = profile?.headcount || familyObj.headcount || 1;
-  const effectiveHeadSex = profile?.head_sex ?? familyObj.head_sex ?? 'unspecified';
-  const effectiveMaleCount = Number(profile?.male_count ?? familyObj.male_count ?? 0);
-  const effectiveFemaleCount = Number(profile?.female_count ?? familyObj.female_count ?? 0);
-  const effectivePwdCount = Number(profile?.pwd_count ?? familyObj.pwd_count ?? 0);
-  const effectiveSeniorCount = Number(profile?.senior_count ?? familyObj.senior_count ?? 0);
-  const effectiveInfantCount = Number(profile?.infant_count ?? familyObj.infant_count ?? 0);
-  const effectivePregnantCount = Number(profile?.pregnant_lactating_count ?? familyObj.pregnant_lactating_count ?? 0);
-  const effectiveTransportMode = transportationMode || profile?.transportation_mode || familyObj.transportation_mode || 'pedestrian';
-  const effectiveQrHash = familyObj.qr_code_hash || qrHash || `hash_${effectiveId}`;
-
   const [draftDemographics, setDraftDemographics] = useState({
     head_sex: effectiveHeadSex,
     male_count: effectiveMaleCount,
@@ -180,6 +180,9 @@ export default function ProfileQR({ navigation }) {
         });
         const updated = res.data?.data || draftDemographics;
         setProfileData({ ...(profile || {}), ...updated }, effectiveQrHash);
+        if (res.data?.user && updateUser) {
+          await updateUser(res.data.user);
+        }
       } else {
         setProfileData({ ...(profile || {}), ...draftDemographics }, effectiveQrHash);
       }
@@ -700,36 +703,36 @@ export default function ProfileQR({ navigation }) {
               <View
                 key={field.key}
                 style={{
-                  width: '31%',
+                  width: '48%',
                   backgroundColor: colors.surfaceElevated,
                   borderRadius: 12,
-                  padding: 8,
+                  padding: 10,
                   borderWidth: 1,
                   borderColor: colors.border,
                   alignItems: 'center',
                 }}
               >
-                <Text style={{ fontSize: 10, fontWeight: '700', color: colors.textSecondary, marginBottom: 4 }} numberOfLines={1}>
+                <Text style={{ fontSize: 11, fontWeight: '700', color: colors.textSecondary, marginBottom: 6 }} numberOfLines={1}>
                   {field.label}
                 </Text>
                 {isEditingDemographics ? (
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                     <TouchableOpacity
                       onPress={() => setDraftDemographics((prev) => ({ ...prev, [field.key]: Math.max(0, prev[field.key] - 1) }))}
-                      style={{ width: 26, height: 26, borderRadius: 6, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' }}
+                      style={{ width: 44, height: 44, borderRadius: 10, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' }}
                       accessibilityLabel={`Decrease ${field.label}`}
                     >
-                      <Minus size={13} color={colors.textPrimary} />
+                      <Minus size={16} color={colors.textPrimary} />
                     </TouchableOpacity>
-                    <Text style={{ fontSize: 15, fontWeight: '900', color: colors.textPrimary, minWidth: 18, textAlign: 'center' }}>
+                    <Text style={{ fontSize: 16, fontWeight: '900', color: colors.textPrimary, minWidth: 22, textAlign: 'center' }}>
                       {draftDemographics[field.key]}
                     </Text>
                     <TouchableOpacity
                       onPress={() => setDraftDemographics((prev) => ({ ...prev, [field.key]: Math.min(field.max, prev[field.key] + 1) }))}
-                      style={{ width: 26, height: 26, borderRadius: 6, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }}
+                      style={{ width: 44, height: 44, borderRadius: 10, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }}
                       accessibilityLabel={`Increase ${field.label}`}
                     >
-                      <Plus size={13} color="#ffffff" />
+                      <Plus size={16} color="#ffffff" />
                     </TouchableOpacity>
                   </View>
                 ) : (

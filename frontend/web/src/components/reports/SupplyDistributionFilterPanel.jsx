@@ -208,6 +208,7 @@ export default function SupplyDistributionFilterPanel({
             type="date"
             aria-label="Evacuation start date"
             value={dateFrom}
+            max={dateTo || undefined}
             onChange={(e) => setDateFrom(e.target.value)}
             className="w-full px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200"
           />
@@ -221,6 +222,7 @@ export default function SupplyDistributionFilterPanel({
             type="date"
             aria-label="Evacuation end date"
             value={dateTo}
+            min={dateFrom || undefined}
             onChange={(e) => setDateTo(e.target.value)}
             className="w-full px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200"
           />

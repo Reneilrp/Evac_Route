@@ -651,11 +651,11 @@ export default function ProfileSetup({ navigation }) {
                           clearFieldError('demographics');
                           item.set((prev) => Math.max(0, prev - 1));
                         }}
-                        style={{ width: 34, height: 34, borderRadius: 10, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' }}
+                        style={{ width: 44, height: 44, borderRadius: 10, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' }}
                         accessibilityRole="button"
                         accessibilityLabel={`Decrease ${item.label} count`}
                       >
-                        <Minus size={16} color={colors.textPrimary} />
+                        <Minus size={18} color={colors.textPrimary} />
                       </TouchableOpacity>
                       <Text style={{ fontSize: 16, fontWeight: '900', color: colors.textPrimary }}>{item.value}</Text>
                       <TouchableOpacity
@@ -663,11 +663,11 @@ export default function ProfileSetup({ navigation }) {
                           clearFieldError('demographics');
                           item.set((prev) => Math.min(item.max, prev + 1));
                         }}
-                        style={{ width: 34, height: 34, borderRadius: 10, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }}
+                        style={{ width: 44, height: 44, borderRadius: 10, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }}
                         accessibilityRole="button"
                         accessibilityLabel={`Increase ${item.label} count`}
                       >
-                        <Plus size={16} color="#ffffff" />
+                        <Plus size={18} color="#ffffff" />
                       </TouchableOpacity>
                     </View>
                   </View>

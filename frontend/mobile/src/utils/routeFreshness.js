@@ -21,7 +21,8 @@ export function getRouteFreshnessState(
     };
   }
 
-  const ageMs = Math.max(0, nowMs - calculatedAtMs);
+  const safeNowMs = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+  const ageMs = Math.max(0, safeNowMs - calculatedAtMs);
   const ageMinutes = Math.floor(ageMs / 60_000);
   const isStale = ageMs >= staleThresholdMs;
 

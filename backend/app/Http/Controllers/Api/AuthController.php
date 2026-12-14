@@ -900,12 +900,12 @@ class AuthController extends Controller
 
         $effectiveHeadcount = (int) ($validated['headcount'] ?? $family->headcount ?? 1);
         $mergedCounts = [
-            'male_count' => array_key_exists('male_count', $validated) ? (int) $validated['male_count'] : (int) ($family->male_count ?? 0),
-            'female_count' => array_key_exists('female_count', $validated) ? (int) $validated['female_count'] : (int) ($family->female_count ?? 0),
-            'pwd_count' => array_key_exists('pwd_count', $validated) ? (int) $validated['pwd_count'] : (int) ($family->pwd_count ?? 0),
-            'senior_count' => array_key_exists('senior_count', $validated) ? (int) $validated['senior_count'] : (int) ($family->senior_count ?? 0),
-            'infant_count' => array_key_exists('infant_count', $validated) ? (int) $validated['infant_count'] : (int) ($family->infant_count ?? 0),
-            'pregnant_lactating_count' => array_key_exists('pregnant_lactating_count', $validated) ? (int) $validated['pregnant_lactating_count'] : (int) ($family->pregnant_lactating_count ?? 0),
+            'male_count' => isset($validated['male_count']) ? (int) $validated['male_count'] : (int) ($family->male_count ?? 0),
+            'female_count' => isset($validated['female_count']) ? (int) $validated['female_count'] : (int) ($family->female_count ?? 0),
+            'pwd_count' => isset($validated['pwd_count']) ? (int) $validated['pwd_count'] : (int) ($family->pwd_count ?? 0),
+            'senior_count' => isset($validated['senior_count']) ? (int) $validated['senior_count'] : (int) ($family->senior_count ?? 0),
+            'infant_count' => isset($validated['infant_count']) ? (int) $validated['infant_count'] : (int) ($family->infant_count ?? 0),
+            'pregnant_lactating_count' => isset($validated['pregnant_lactating_count']) ? (int) $validated['pregnant_lactating_count'] : (int) ($family->pregnant_lactating_count ?? 0),
         ];
 
         if ($demoError = $this->validateDemographicBounds($effectiveHeadcount, $mergedCounts)) {

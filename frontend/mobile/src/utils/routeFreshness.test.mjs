@@ -36,6 +36,12 @@ const skew = getRouteFreshnessState(base + 10_000, base);
 assert.equal(skew.ageMs, 0);
 assert.equal(skew.isStale, false);
 
+// Non-finite nowMs guard (never produces NaN)
+const nanNow = getRouteFreshnessState(Date.now() - 60_000, Number.NaN);
+assert.equal(Number.isFinite(nanNow.ageMs), true);
+assert.equal(Number.isFinite(nanNow.ageMinutes), true);
+assert.doesNotMatch(nanNow.label, /NaN/);
+
 // Auto-recalculation triggers
 assert.equal(shouldAutoRecalculateRoute({ calculatedAtMs: base, nowMs: base + 301_000 }).shouldRecalculate, true);
 assert.equal(shouldAutoRecalculateRoute({ calculatedAtMs: base, nowMs: base + 30_000, hazardVersionChanged: true }).shouldRecalculate, true);

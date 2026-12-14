@@ -56,6 +56,8 @@ export default function IncidentReviewQueue() {
   const typeFilter = searchParams.get('type') || 'all';
 
   const setActiveTab = (tab) => {
+    setSelectedForMerge([]);
+    setMergeError('');
     setSearchParams(prev => {
       const next = new URLSearchParams(prev);
       next.set('tab', tab);
@@ -64,6 +66,8 @@ export default function IncidentReviewQueue() {
   };
 
   const setTypeFilter = (type) => {
+    setSelectedForMerge([]);
+    setMergeError('');
     setSearchParams(prev => {
       const next = new URLSearchParams(prev);
       next.set('type', type);
@@ -263,7 +267,10 @@ export default function IncidentReviewQueue() {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
         {incidents.map(incident => {
-          const isSos = incident.name?.startsWith('EMERGENCY SOS:') || Boolean(incident.modifiers);
+          const isSos =
+            incident.name?.startsWith('EMERGENCY SOS:') ||
+            (Array.isArray(incident.modifiers) && incident.modifiers.length > 0) ||
+            incident.hazard_type?.toLowerCase() === 'sos';
           const photos = incident.photo_urls && incident.photo_urls.length > 0
             ? incident.photo_urls
             : incident.photo_url ? [incident.photo_url] : [];

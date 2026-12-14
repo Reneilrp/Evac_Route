@@ -95,7 +95,8 @@ class CheckInController extends Controller
             // Start the Database Transaction with 5 retry attempts for high concurrency
             $result = DB::transaction(function () use ($request, $shelter_id) {
 
-                $family = FamilyProfile::verifyTotpPayload($request->qr_code_hash, true);
+                $isOfflineSync = $request->boolean('is_offline_sync') || $request->filled('client_scan_uuid');
+                $family = FamilyProfile::verifyTotpPayload($request->qr_code_hash, true, $isOfflineSync);
 
                 // Check if they are already checked into a shelter
                 $activeLog = EvacuationLog::where('family_profile_id', $family->id)

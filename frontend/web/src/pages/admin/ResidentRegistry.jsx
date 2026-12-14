@@ -205,7 +205,7 @@ export default function ResidentRegistry() {
                 onClick={chip.toggle}
                 className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition cursor-pointer ${
                   chip.active
-                    ? "bg-amber-500 text-white border-amber-600"
+                    ? "bg-amber-400 text-slate-950 border-amber-500"
                     : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700"
                 }`}
               >

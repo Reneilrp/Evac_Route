@@ -65,3 +65,47 @@ test('duplicate offline check-in scan at same shelter does not double-count or t
     expect($shelter->current_occupancy)->toBe(4);
     expect(EvacuationLog::where('family_profile_id', $family->id)->whereNull('checked_out_at')->count())->toBe(1);
 });
+
+test('offline-synced valid TOTP QR captured 15 minutes ago succeeds on reconnect while live expired QR is rejected', function () {
+    $staff = User::factory()->create(['role' => 'lgu_staff']);
+    $resident = User::factory()->create(['role' => 'resident']);
+
+    $shelter = Shelter::create([
+        'name' => 'Tetuan Central School',
+        'barangay' => 'Tetuan',
+        'latitude' => 6.918,
+        'longitude' => 122.088,
+        'max_capacity' => 200,
+        'current_occupancy' => 0,
+        'status' => 'open',
+    ]);
+
+    $secret = 'secret_offline_sync_99';
+    $family = FamilyProfile::create([
+        'user_id' => $resident->id,
+        'headcount' => 3,
+        'contact_number' => '09179990000',
+        'barangay' => 'Tetuan',
+        'qr_code_hash' => $secret,
+    ]);
+
+    $fifteenMinsAgo = (string) (time() - 900);
+    $hmac = hash('sha256', "{$family->id}:{$fifteenMinsAgo}:3{$secret}");
+    $agedQr = "{$family->id}:{$fifteenMinsAgo}:{$hmac}:3";
+
+    // Live scan of 15-minute-old TOTP token without offline sync flag is still rejected (anti-replay)
+    $liveRes = $this->actingAs($staff)->postJson("/api/shelters/{$shelter->id}/check-in", [
+        'qr_code_hash' => $agedQr,
+    ]);
+    $liveRes->assertStatus(400);
+
+    // Offline-queued scan of the same cryptographically valid TOTP token succeeds on reconnect
+    $offlineRes = $this->actingAs($staff)->postJson("/api/shelters/{$shelter->id}/check-in", [
+        'qr_code_hash' => $agedQr,
+        'is_offline_sync' => true,
+        'client_scan_uuid' => 'offline_reconnect_uuid_1',
+    ]);
+    $offlineRes->assertSuccessful();
+    $offlineRes->assertJsonPath('data.action', 'checkin');
+    expect($shelter->fresh()->current_occupancy)->toBe(3);
+});

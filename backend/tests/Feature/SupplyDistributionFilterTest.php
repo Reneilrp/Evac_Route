@@ -187,3 +187,34 @@ test('supplies distributed report returns zeroed totals for empty window and den
     $forbidden = $this->actingAs($fx['resident'])->getJson('/api/reports/supplies-distributed');
     $forbidden->assertStatus(403);
 });
+
+test('supplies distributed report returns 422 on malformed dates and tallies string NFI checklist items', function () {
+    $fx = seedSupplyFixtures();
+
+    // Malformed date returns clean 422 instead of 500
+    $badDate = $this->actingAs($fx['admin'])->getJson('/api/reports/supplies-distributed?date_from=not-a-date');
+    $badDate->assertStatus(422);
+
+    // String checklist NFI items recorded by mobile scanner are included
+    $r3 = User::factory()->create(['role' => 'resident']);
+    $f3 = FamilyProfile::create([
+        'user_id' => $r3->id,
+        'headcount' => 2,
+        'contact_number' => '09175553333',
+        'barangay' => 'Tumaga',
+        'qr_code_hash' => 'hash_sup_3',
+        'transportation_mode' => 'pedestrian',
+    ]);
+    EvacuationLog::create([
+        'family_profile_id' => $f3->id,
+        'shelter_id' => $fx['shelterA']->id,
+        'checked_in_at' => '2026-11-11 08:00:00',
+        'recorded_headcount' => 2,
+        'ration_claimed' => true,
+        'nfi_items_claimed' => ['blanket_mat', 'mosquito_net'],
+    ]);
+
+    $nfiRes = $this->actingAs($fx['admin'])->getJson('/api/reports/supplies-distributed?category=nfi&shelter_id='.$fx['shelterA']->id);
+    $nfiRes->assertStatus(200);
+    $nfiRes->assertJsonPath('data.totals.total_units_distributed', 2);
+});

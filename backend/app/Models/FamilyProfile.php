@@ -70,7 +70,7 @@ class FamilyProfile extends Model
         return (int) ceil($headcount / 2);
     }
 
-    public static function verifyTotpPayload($payload, $lock = false)
+    public static function verifyTotpPayload($payload, $lock = false, bool $allowExpiredForOfflineSync = false)
     {
         $payload = trim((string) $payload);
         $parts = explode(':', $payload);
@@ -142,7 +142,8 @@ class FamilyProfile extends Model
             throw new \Exception('Invalid QR Signature');
         }
 
-        if (abs(now()->timestamp - (int) $timestamp) > 300) {
+        $maxAgeSeconds = $allowExpiredForOfflineSync ? 86400 : 300;
+        if (abs(now()->timestamp - (int) $timestamp) > $maxAgeSeconds) {
             throw new \Exception('QR Code Expired. Please refresh your app.');
         }
 

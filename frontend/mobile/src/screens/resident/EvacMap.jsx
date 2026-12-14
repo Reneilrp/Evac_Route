@@ -122,6 +122,8 @@ export default function EvacMap({ navigation, route }) {
   const [routeAgeTick, setRouteAgeTick] = useState(() => Date.now());
   const [routeRefreshNonce, setRouteRefreshNonce] = useState(0);
   const lastProcessedRefreshNonceRef = useRef(0);
+  const isRecalculatingRouteRef = useRef(false);
+  const lastFailedRouteAttemptAtRef = useRef(0);
   const prevOfflineRef = useRef(false);
 
   // Map style switcher (defaults to dark in Dark Mode, standard streets in Light Mode)
@@ -1064,10 +1066,17 @@ export default function EvacMap({ navigation, route }) {
 
   useEffect(() => {
     if (!isNavigating || !activeUserLocation || !targetShelterCoords) {
+      isRecalculatingRouteRef.current = false;
+      lastFailedRouteAttemptAtRef.current = 0;
       setTimeout(() => {
         setCachedRoute(null);
         setLastRoutingLocation(null);
+        setRouteCalculatedAt(null);
       }, 0);
+      return;
+    }
+
+    if (isRecalculatingRouteRef.current) {
       return;
     }
 
@@ -1088,91 +1097,114 @@ export default function EvacMap({ navigation, route }) {
     });
 
     const manualRefreshRequested = routeRefreshNonce !== lastProcessedRefreshNonceRef.current;
+    const recentlyFailed = !manualRefreshRequested && !shelterChanged && !hazardsChanged && !reconnected
+      && lastFailedRouteAttemptAtRef.current > 0
+      && (Date.now() - lastFailedRouteAttemptAtRef.current) < 30_000;
+
     let shouldRecalculate = false;
-    if (shelterChanged || hazardsChanged || !lastRoutingLocation || !cachedRoute || autoCheck.shouldRecalculate || manualRefreshRequested) {
+    if (shelterChanged || hazardsChanged || reconnected || manualRefreshRequested || autoCheck.shouldRecalculate) {
       shouldRecalculate = true;
       lastProcessedRefreshNonceRef.current = routeRefreshNonce;
-    } else {
+    } else if ((!lastRoutingLocation || !cachedRoute) && !recentlyFailed) {
+      shouldRecalculate = true;
+    } else if (lastRoutingLocation) {
       const dist = getDistanceMeters(
         activeUserLocation[1],
         activeUserLocation[0],
         lastRoutingLocation[1],
         lastRoutingLocation[0]
       );
-      if (dist > 10) {
+      if (dist > 10 && !recentlyFailed) {
         shouldRecalculate = true;
       }
     }
 
+    let cancelled = false;
     if (shouldRecalculate) {
-      (async () => {
-        // 1. Try Mapbox Directions API with hazard exclusion
-        let result = await fetchMapboxDirectionsRoute(activeUserLocation, targetShelterCoords, MAPBOX_TOKEN, transportationMode, hazards);
-
-        // 2. If Mapbox with hazard exclusion returns no path, fetch direct Mapbox route to destination
-        let isHazardIntersected = false;
-        if (!result || !result.path || result.path.length === 0) {
-          result = await fetchMapboxDirectionsRoute(activeUserLocation, targetShelterCoords, MAPBOX_TOKEN, transportationMode, []);
-          if (result && result.path && result.path.length > 0) {
-            isHazardIntersected = true;
-          }
-        }
-
-        // 3. Fall back to offline A* algorithm if offline or Mapbox API unavailable
-        if (!result || !result.path || result.path.length === 0) {
-          const data = preloadedGraph ? {
-            nodesMap: preloadedGraph.nodesMap,
-            edgesBySource: preloadedGraph.edgesBySource,
-            hazards: hazards
-          } : { hazards };
-          result = calculateOfflineRoute(activeUserLocation, targetShelterCoords, data, transportationMode);
-        }
-
-        if (result && (result.status === 'success' || (result.path && result.path.length > 0))) {
-          setCachedRoute(result.path);
-          setRouteCalculatedAt(Date.now());
-          setRouteSteps(result.steps || []);
-          setCurrentStepIndex(0);
-
-          if (isHazardIntersected) {
-            setRouteWarnings([`⚠️ WARNING: Your route to ${activeTargetShelter?.name || 'Destination'} passes near an active hazard zone. Proceed with extreme caution.`]);
-          } else {
-            setRouteWarnings(result.warnings || []);
-          }
-          setIsRouteBlocked(false);
-
-          if (cameraRef.current && activeUserLocation && targetShelterCoords) {
-            const minLng = Math.min(activeUserLocation[0], targetShelterCoords[0]);
-            const maxLng = Math.max(activeUserLocation[0], targetShelterCoords[0]);
-            const minLat = Math.min(activeUserLocation[1], targetShelterCoords[1]);
-            const maxLat = Math.max(activeUserLocation[1], targetShelterCoords[1]);
-
-            cameraRef.current.setCamera({
-              bounds: {
-                ne: [maxLng, maxLat],
-                sw: [minLng, minLat],
-                paddingBottom: 180,
-                paddingTop: 100,
-                paddingLeft: 60,
-                paddingRight: 60,
-              },
-              animationDuration: 1000,
-            });
-          }
-
-          Vibration.vibrate([0, 80, 100, 80]);
-        } else {
-          setCachedRoute(null);
-          setRouteWarnings(['No safe route available to target facility']);
-          setIsRouteBlocked(true);
-          Vibration.vibrate([0, 500, 200, 500]);
-        }
-        setLastRoutingLocation(activeUserLocation);
-      })();
-      
+      isRecalculatingRouteRef.current = true;
       lastHazardsRef.current = hazards;
       lastShelterCoordsRef.current = targetShelterCoords;
+
+      (async () => {
+        try {
+          // 1. Try Mapbox Directions API with hazard exclusion
+          let result = await fetchMapboxDirectionsRoute(activeUserLocation, targetShelterCoords, MAPBOX_TOKEN, transportationMode, hazards);
+
+          // 2. If Mapbox with hazard exclusion returns no path, fetch direct Mapbox route to destination
+          let isHazardIntersected = false;
+          if (!result || !result.path || result.path.length === 0) {
+            result = await fetchMapboxDirectionsRoute(activeUserLocation, targetShelterCoords, MAPBOX_TOKEN, transportationMode, []);
+            if (result && result.path && result.path.length > 0) {
+              isHazardIntersected = true;
+            }
+          }
+
+          // 3. Fall back to offline A* algorithm if offline or Mapbox API unavailable
+          if (!result || !result.path || result.path.length === 0) {
+            const data = preloadedGraph ? {
+              nodesMap: preloadedGraph.nodesMap,
+              edgesBySource: preloadedGraph.edgesBySource,
+              hazards: hazards
+            } : { hazards };
+            result = calculateOfflineRoute(activeUserLocation, targetShelterCoords, data, transportationMode);
+          }
+
+          if (cancelled) return;
+
+          if (result && (result.status === 'success' || (result.path && result.path.length > 0))) {
+            const resolvedAt = Date.now();
+            lastFailedRouteAttemptAtRef.current = 0;
+            setCachedRoute(result.path);
+            setRouteCalculatedAt(resolvedAt);
+            setRouteAgeTick(resolvedAt);
+            setRouteSteps(result.steps || []);
+            setCurrentStepIndex(0);
+
+            if (isHazardIntersected) {
+              setRouteWarnings([`⚠️ WARNING: Your route to ${activeTargetShelter?.name || 'Destination'} passes near an active hazard zone. Proceed with extreme caution.`]);
+            } else {
+              setRouteWarnings(result.warnings || []);
+            }
+            setIsRouteBlocked(false);
+
+            if (cameraRef.current && activeUserLocation && targetShelterCoords) {
+              const minLng = Math.min(activeUserLocation[0], targetShelterCoords[0]);
+              const maxLng = Math.max(activeUserLocation[0], targetShelterCoords[0]);
+              const minLat = Math.min(activeUserLocation[1], targetShelterCoords[1]);
+              const maxLat = Math.max(activeUserLocation[1], targetShelterCoords[1]);
+
+              cameraRef.current.setCamera({
+                bounds: {
+                  ne: [maxLng, maxLat],
+                  sw: [minLng, minLat],
+                  paddingBottom: 180,
+                  paddingTop: 100,
+                  paddingLeft: 60,
+                  paddingRight: 60,
+                },
+                animationDuration: 1000,
+              });
+            }
+
+            Vibration.vibrate([0, 80, 100, 80]);
+          } else {
+            lastFailedRouteAttemptAtRef.current = Date.now();
+            setCachedRoute(null);
+            setRouteCalculatedAt(null);
+            setRouteWarnings(['No safe route available to target facility']);
+            setIsRouteBlocked(true);
+            Vibration.vibrate([0, 500, 200, 500]);
+          }
+          setLastRoutingLocation(activeUserLocation);
+        } finally {
+          isRecalculatingRouteRef.current = false;
+        }
+      })();
     }
+
+    return () => {
+      cancelled = true;
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isNavigating, activeUserLocation, targetLng, targetLat, hazards, preloadedGraph, transportationMode, activeTargetShelter?.name, cachedRoute, lastRoutingLocation, isOffline, routeAgeTick, routeRefreshNonce]);
 
@@ -1908,10 +1940,10 @@ export default function EvacMap({ navigation, route }) {
         <View
           style={{
             position: 'absolute',
-            top: (insets?.top || 0) + 116,
+            top: (insets?.top || 0) + 128,
             left: 16,
             right: 16,
-            zIndex: 35,
+            zIndex: 110,
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -1945,7 +1977,7 @@ export default function EvacMap({ navigation, route }) {
               paddingHorizontal: 14,
               paddingVertical: 10,
               borderRadius: 10,
-              minHeight: 44,
+              minHeight: 56,
               minWidth: 88,
               alignItems: 'center',
               justifyContent: 'center',

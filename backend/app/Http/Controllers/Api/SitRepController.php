@@ -178,13 +178,23 @@ class SitRepController extends Controller
      */
     public function suppliesDistributed(Request $request)
     {
-        $shelterId = $request->filled('shelter_id') ? (int) $request->query('shelter_id') : null;
-        $barangay = trim((string) $request->query('barangay', ''));
-        $dateFrom = $request->filled('date_from') ? Carbon::parse($request->query('date_from'))->startOfDay() : null;
-        $dateTo = $request->filled('date_to') ? Carbon::parse($request->query('date_to'))->endOfDay() : null;
-        $categoryFilter = strtolower(trim((string) $request->query('category', 'all')));
-        $sourceFilter = strtolower(trim((string) $request->query('source', 'all')));
-        $search = strtolower(trim((string) $request->query('search', '')));
+        $validated = $request->validate([
+            'shelter_id' => 'nullable|integer|min:1',
+            'barangay' => 'nullable|string|max:120',
+            'date_from' => 'nullable|date',
+            'date_to' => 'nullable|date|after_or_equal:date_from',
+            'category' => 'nullable|in:all,food,water,hygiene,medical,nfi',
+            'source' => 'nullable|in:all,ration_claims,dispatches',
+            'search' => 'nullable|string|max:120',
+        ]);
+
+        $shelterId = isset($validated['shelter_id']) ? (int) $validated['shelter_id'] : null;
+        $barangay = trim((string) ($validated['barangay'] ?? ''));
+        $dateFrom = ! empty($validated['date_from']) ? Carbon::parse($validated['date_from'])->startOfDay() : null;
+        $dateTo = ! empty($validated['date_to']) ? Carbon::parse($validated['date_to'])->endOfDay() : null;
+        $categoryFilter = strtolower(trim((string) ($validated['category'] ?? 'all')));
+        $sourceFilter = strtolower(trim((string) ($validated['source'] ?? 'all')));
+        $search = strtolower(trim((string) ($validated['search'] ?? '')));
 
         $shelterBuckets = [];
         $itemBuckets = [];
@@ -302,6 +312,13 @@ class SitRepController extends Controller
 
                 $matchedAnyItem = false;
                 foreach ($allClaimed as $item) {
+                    if (is_string($item) && trim($item) !== '') {
+                        $label = ucwords(str_replace(['_', '-'], ' ', trim($item)));
+                        if ($addSupplyItem($sid, $log->shelter, $label, 'kit', 1, 'ration')) {
+                            $matchedAnyItem = true;
+                        }
+                        continue;
+                    }
                     if (! is_array($item)) {
                         continue;
                     }
