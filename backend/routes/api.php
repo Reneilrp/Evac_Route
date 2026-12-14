@@ -173,6 +173,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () use ($otpSendTh
 
         // 4. Incident Review Queue (residents' field reports)
         Route::get('/incidents', [IncidentController::class, 'index']);
+        Route::post('/incidents/merge', [IncidentController::class, 'merge']);
         Route::post('/incidents/{id}/approve', [IncidentController::class, 'approve']);
         Route::post('/incidents/{id}/validate', [IncidentController::class, 'validateReport']);
         Route::post('/incidents/{id}/dismiss', [IncidentController::class, 'dismiss']);
