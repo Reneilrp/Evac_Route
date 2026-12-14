@@ -33,10 +33,14 @@ echo "[6/7] Offline Route Freshness & 5-Minute Stale Trigger (routeFreshness.tes
 node "$UTILS_DIR/routeFreshness.test.mjs"
 
 echo ""
-echo "[7/7] A* vs. Dijkstra Algorithmic Comparison (routingComparison.test.mjs)"
+echo "[7/8] A* vs. Dijkstra Algorithmic Comparison (routingComparison.test.mjs)"
 node "$UTILS_DIR/routingComparison.test.mjs"
 
 echo ""
+echo "[8/8] Offline QR Check-In Deduplication (offlineCheckinQueue.test.mjs)"
+node "$ROOT_DIR/frontend/mobile/src/services/offlineCheckinQueue.test.mjs"
+
+echo ""
 echo "=================================================================="
-echo " ALL 7 AUTOMATED VERIFICATION SUITES PASSED (100%)"
+echo " ALL 8 AUTOMATED VERIFICATION SUITES PASSED (100%)"
 echo "=================================================================="

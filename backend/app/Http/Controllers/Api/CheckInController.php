@@ -123,7 +123,22 @@ class CheckInController extends Controller
                 if ($activeLog) {
                     // Check if they are checked into the CURRENT shelter
                     if ($activeLog->shelter_id == $shelter_id) {
-                        // Perform checkout instead!
+                        // Guard offline-synced or explicitly check-in-scoped scans against duplicate check-in / accidental checkout
+                        if (
+                            $request->boolean('is_offline_sync')
+                            || $request->filled('client_scan_uuid')
+                            || $request->input('action') === 'checkin'
+                        ) {
+                            return [
+                                'action' => 'duplicate_blocked',
+                                'is_duplicate_scan' => true,
+                                'shelter' => $shelter,
+                                'log' => $activeLog,
+                                'message' => 'Duplicate offline scan ignored: IDP household is already checked into this shelter.',
+                            ];
+                        }
+
+                        // Perform explicit toggle checkout
                         $shelter->current_occupancy -= $activeLog->recorded_headcount;
                         if ($shelter->current_occupancy < 0) {
                             $shelter->current_occupancy = 0;
@@ -134,6 +149,7 @@ class CheckInController extends Controller
                         $shelter->save();
                         $this->safeBroadcast(new ShelterStatusUpdated($shelter));
 
+                        $activeLog->checked_out_at = now();
                         $activeLog->save();
 
                         return [
