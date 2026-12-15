@@ -42,7 +42,7 @@ import {
   getDistanceMeters,
 } from '../../services/offlineDb';
 import { calculateOfflineRoute, fetchMapboxDirectionsRoute, determineTargetFacility } from '../../utils/astarRouter';
-import { getRouteFreshnessState, shouldAutoRecalculateRoute } from '../../utils/routeFreshness';
+import { AUTO_RECALC_MOVE_METERS, getRouteFreshnessState, shouldAutoRecalculateRoute } from '../../utils/routeFreshness';
 import {
   MAPBOX_PUBLIC_TOKEN,
   clampToZamboanga,
@@ -1126,7 +1126,10 @@ export default function EvacMap({ navigation, route }) {
         lastRoutingLocation[1],
         lastRoutingLocation[0]
       );
-      if (dist > 10 && !recentlyFailed) {
+      // Offline mode uses AUTO_RECALC_MOVE_METERS (50m) so stationary indoor GPS jitter
+      // doesn't prematurely reset the 5-minute offline freshness timer; online uses 25m.
+      const moveThresholdMeters = isOffline ? AUTO_RECALC_MOVE_METERS : 25;
+      if (dist >= moveThresholdMeters && !recentlyFailed) {
         shouldRecalculate = true;
       }
     }

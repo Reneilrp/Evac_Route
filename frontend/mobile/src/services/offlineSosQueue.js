@@ -1,51 +1,43 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import api from './api';
+import {
+  OFFLINE_SOS_QUEUE_KEY,
+  enqueueOfflineSosItem,
+  getOfflineSosQueueLength,
+  flushOfflineSosItems,
+} from '../utils/offlineSosQueueCore';
 
-export const OFFLINE_SOS_QUEUE_KEY = 'OFFLINE_SOS_QUEUE';
+export { OFFLINE_SOS_QUEUE_KEY };
+
 let flushPromise = null;
+const enqueueListeners = new Set();
 
-export async function enqueueOfflineSos(payload) {
-  const stored = await AsyncStorage.getItem(OFFLINE_SOS_QUEUE_KEY);
-  let queue = [];
-  try {
-    queue = stored ? JSON.parse(stored) : [];
-  } catch (error) {
-    console.warn('[SOS] Discarding malformed offline queue:', error.message);
-  }
-  queue.push({ id: `sos_${Date.now()}`, payload, queuedAt: new Date().toISOString() });
-  await AsyncStorage.setItem(OFFLINE_SOS_QUEUE_KEY, JSON.stringify(queue));
+export function subscribeOfflineSosEnqueued(listener) {
+  enqueueListeners.add(listener);
+  return () => enqueueListeners.delete(listener);
 }
 
-async function flushQueue() {
-  const stored = await AsyncStorage.getItem(OFFLINE_SOS_QUEUE_KEY);
-  if (!stored) return { sent: 0, remaining: 0 };
-
-  let queue;
-  try {
-    queue = JSON.parse(stored);
-  } catch (error) {
-    console.warn('[SOS] Cannot read offline queue:', error.message);
-    return { sent: 0, remaining: 0 };
-  }
-
-  const remaining = [];
-  let sent = 0;
-  for (const item of queue) {
+export async function enqueueOfflineSos(payload) {
+  const result = await enqueueOfflineSosItem(payload, AsyncStorage);
+  enqueueListeners.forEach((fn) => {
     try {
-      await api.post('/rescue/sos', item.payload);
-      sent += 1;
-    } catch (error) {
-      remaining.push(item);
-      if (!error.response) break;
+      fn(result.count);
+    } catch {
+      // Ignore subscriber errors
     }
-  }
-  await AsyncStorage.setItem(OFFLINE_SOS_QUEUE_KEY, JSON.stringify(remaining));
-  return { sent, remaining: remaining.length };
+  });
+  return result;
+}
+
+export async function getOfflineSosCount() {
+  return getOfflineSosQueueLength(AsyncStorage);
 }
 
 export function flushOfflineSosQueue() {
   if (!flushPromise) {
-    flushPromise = flushQueue().finally(() => {
+    flushPromise = flushOfflineSosItems(AsyncStorage, (payload) =>
+      api.post('/rescue/sos', payload)
+    ).finally(() => {
       flushPromise = null;
     });
   }

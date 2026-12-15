@@ -1,5 +1,5 @@
 import { createContext, useState, useContext, useEffect, useCallback } from 'react';
-import api from '../services/api';
+import api, { refreshCsrfCookie } from '../services/api';
 
 const AuthContext = createContext();
 
@@ -30,6 +30,8 @@ export const AuthProvider = ({ children }) => {
     }
     const token = sessionStorage.getItem('auth_token');
     if (token) {
+      // Keep Sanctum CSRF cookie fresh when restoring an active Bearer-token tab
+      refreshCsrfCookie().catch(() => {});
       fetchUser();
     } else {
       setLoading(false);
@@ -39,13 +41,14 @@ export const AuthProvider = ({ children }) => {
   const login = async (email, password) => {
     try {
       // Initialize CSRF protection for Sanctum stateful session cookies
-      const baseUrl = api.defaults.baseURL.replace(/\/api\/?$/, '');
-      await api.get(`${baseUrl}/sanctum/csrf-cookie`).catch(() => {});
+      await refreshCsrfCookie().catch(() => {});
 
       const response = await api.post('/login', { email, password });
       const { access_token, user: loggedInUser } = response.data;
       
       sessionStorage.setItem('auth_token', access_token);
+      // Sync fresh XSRF-TOKEN cookie after session regeneration on login
+      await refreshCsrfCookie().catch(() => {});
       setUser(loggedInUser);
       return true;
     } catch (error) {

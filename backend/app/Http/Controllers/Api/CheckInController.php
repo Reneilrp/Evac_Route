@@ -185,46 +185,17 @@ class CheckInController extends Controller
                         $shelter->save();
                         $this->safeBroadcast(new ShelterStatusUpdated($shelter));
 
-                        // Allocate rations (Eager loaded & locked in sorted order to prevent deadlocks)
-                        $activeRation = RationTemplate::with('items.inventoryItem')->where('is_active', true)->first();
-                        $claimedItems = null;
-                        if ($activeRation && $activeRation->items->isNotEmpty()) {
-                            $inventoryItemIds = $activeRation->items->pluck('inventory_item_id')->unique()->sort()->toArray();
-                            $inventoryItems = InventoryItem::lockForUpdate()->whereIn('id', $inventoryItemIds)->get()->keyBy('id');
-                            $claimedItems = [];
-
-                            foreach ($activeRation->items as $rationItem) {
-                                if ($rationItem->allocation_type === 'per_family') {
-                                    $multiplier = 1;
-                                } elseif ($rationItem->allocation_type === 'per_female') {
-                                    $femaleCount = $family->resolveFemaleRationCount((int) $family->headcount);
-                                    $multiplier = max(1, $femaleCount);
-                                } else {
-                                    $multiplier = max(1, (int) $family->headcount);
-                                }
-                                $totalDeduction = $rationItem->quantity_per_head * $multiplier;
-                                $inventory = $inventoryItems->get($rationItem->inventory_item_id);
-
-                                if ($inventory && $inventory->total_stock >= $totalDeduction) {
-                                    $inventory->decrement('total_stock', $totalDeduction);
-                                } else {
-                                    $itemName = $inventory ? $inventory->item_name : 'Unknown Item';
-                                    throw new \Exception("Insufficient inventory stock for {$itemName}.");
-                                }
-
-                                $claimedItems[] = [
-                                    'item_name' => $inventory ? $inventory->item_name : 'Unknown Item',
-                                    'quantity' => $totalDeduction,
-                                    'unit_type' => $inventory ? $inventory->unit_type : '',
-                                ];
-                            }
-                        }
+                        // Allocate rations without blocking emergency shelter check-in on stock shortages
+                        $allocation = $this->allocateActiveRations($family, max(1, (int) $family->headcount));
+                        $activeRation = $allocation['active_ration'];
+                        $claimedItems = $allocation['claimed_items'];
+                        $shortageWarnings = $allocation['shortage_warnings'];
 
                         $newLog = EvacuationLog::create([
                             'family_profile_id' => $family->id,
                             'shelter_id' => $shelter->id,
                             'recorded_headcount' => $family->headcount,
-                            'ration_claimed' => $activeRation !== null,
+                            'ration_claimed' => $allocation['ration_claimed'],
                             'checked_in_at' => now(),
                             'claimed_ration_items' => $claimedItems,
                         ]);
@@ -244,6 +215,11 @@ class CheckInController extends Controller
                             $duplicateWarning = "⚠️ DUPLICATE CLAIM WARNING: This IDP household already claimed rations today at {$claimShelterName} ({$claimTime}).";
                         }
 
+                        $transferMsg = $duplicateWarning ? $duplicateWarning : 'Resident transferred and checked in.';
+                        if (! empty($shortageWarnings)) {
+                            $transferMsg .= ' ⚠️ ' . implode(' ', $shortageWarnings);
+                        }
+
                         return [
                             'action' => 'transfer',
                             'shelter' => $shelter,
@@ -251,9 +227,10 @@ class CheckInController extends Controller
                             'has_claimed' => $hasClaimed,
                             'is_duplicate_claim' => $hasClaimed,
                             'duplicate_warning' => $duplicateWarning,
+                            'shortage_warnings' => $shortageWarnings,
                             'idp_headcount' => (int) $family->headcount,
                             'ration_applied' => $activeRation ? $activeRation->name : 'No active ration template.',
-                            'message' => $duplicateWarning ? $duplicateWarning : 'Resident transferred and checked in.',
+                            'message' => $transferMsg,
                         ];
                     }
                 }
@@ -308,43 +285,11 @@ class CheckInController extends Controller
                     ? "Check-in recorded under EMERGENCY OVERFLOW (+{$overflowCount} occupants over capacity)."
                     : ($mergedWalkIn ? 'Official profile verified. Merged temporary walk-in record to prevent duplicate occupancy.' : 'Check-in successful.');
 
-                // Find the currently active LGU ration template
-                $activeRation = RationTemplate::with('items.inventoryItem')->where('is_active', true)->first();
-                $claimedItems = null;
-
-                if ($activeRation && $activeRation->items->isNotEmpty()) {
-                    $inventoryItemIds = $activeRation->items->pluck('inventory_item_id')->unique()->sort()->toArray();
-                    $inventoryItems = InventoryItem::lockForUpdate()->whereIn('id', $inventoryItemIds)->get()->keyBy('id');
-                    $claimedItems = [];
-
-                    foreach ($activeRation->items as $rationItem) {
-                        // Math: Quantity per person * Actual Headcount (or 1 if per-family pack, or female count)
-                        if ($rationItem->allocation_type === 'per_family') {
-                            $multiplier = 1;
-                        } elseif ($rationItem->allocation_type === 'per_female') {
-                            $femaleCount = $family->resolveFemaleRationCount($effectiveHeadcount);
-                            $multiplier = max(1, $femaleCount);
-                        } else {
-                            $multiplier = $effectiveHeadcount;
-                        }
-                        $totalDeduction = $rationItem->quantity_per_head * $multiplier;
-
-                        // Deduct from main CSWDO inventory
-                        $inventory = $inventoryItems->get($rationItem->inventory_item_id);
-                        if ($inventory && $inventory->total_stock >= $totalDeduction) {
-                            $inventory->decrement('total_stock', $totalDeduction);
-                        } else {
-                            $itemName = $inventory ? $inventory->item_name : 'Unknown Item';
-                            throw new \Exception("Insufficient inventory stock for {$itemName}.");
-                        }
-
-                        $claimedItems[] = [
-                            'item_name' => $inventory ? $inventory->item_name : 'Unknown Item',
-                            'quantity' => $totalDeduction,
-                            'unit_type' => $inventory ? $inventory->unit_type : '',
-                        ];
-                    }
-                }
+                // Allocate available rations without blocking emergency shelter check-in on stock shortages
+                $allocation = $this->allocateActiveRations($family, $effectiveHeadcount);
+                $activeRation = $allocation['active_ration'];
+                $claimedItems = $allocation['claimed_items'];
+                $shortageWarnings = $allocation['shortage_warnings'];
 
                 // Anti-duplication check (CDRRMO Standard): Verify if household already claimed rations today
                 $todayClaim = EvacuationLog::where('family_profile_id', $family->id)
@@ -369,12 +314,17 @@ class CheckInController extends Controller
                     'shelter_id' => $shelter->id,
                     'recorded_headcount' => $family->headcount,
                     'actual_headcount' => $effectiveHeadcount,
-                    'ration_claimed' => $activeRation !== null, // Only true when a template was applied
+                    'ration_claimed' => $allocation['ration_claimed'],
                     'is_duplicate_claim_warning' => $hasClaimed,
                     'nfi_items_claimed' => $claimedNfiItems,
                     'checked_in_at' => now(),
                     'claimed_ration_items' => $claimedItems,
                 ]);
+
+                $finalMsg = $duplicateWarning ? $duplicateWarning : $msg;
+                if (! empty($shortageWarnings)) {
+                    $finalMsg .= ' ⚠️ ' . implode(' ', $shortageWarnings);
+                }
 
                 return [
                     'action' => 'checkin',
@@ -383,10 +333,11 @@ class CheckInController extends Controller
                     'has_claimed' => $hasClaimed,
                     'is_duplicate_claim' => $hasClaimed,
                     'duplicate_warning' => $duplicateWarning,
+                    'shortage_warnings' => $shortageWarnings,
                     'idp_headcount' => $effectiveHeadcount,
                     'nfi_items_claimed' => $claimedNfiItems,
                     'ration_applied' => $activeRation ? $activeRation->name : 'No active ration template.',
-                    'message' => $duplicateWarning ? $duplicateWarning : $msg,
+                    'message' => $finalMsg,
                 ];
             }, 5);
 
@@ -484,34 +435,11 @@ class CheckInController extends Controller
                     ? "Walk-in registered & checked in under EMERGENCY OVERFLOW (+{$overflowCount} occupants). Voucher: {$voucher}."
                     : "Walk-in registered & checked in successfully. Voucher: {$voucher}.";
 
-                // 3. Allocate Rations
-                $activeRation = RationTemplate::with('items.inventoryItem')->where('is_active', true)->first();
-                $claimedItems = null;
-
-                if ($activeRation && $activeRation->items->isNotEmpty()) {
-                    $inventoryItemIds = $activeRation->items->pluck('inventory_item_id')->unique()->sort()->toArray();
-                    $inventoryItems = InventoryItem::lockForUpdate()->whereIn('id', $inventoryItemIds)->get()->keyBy('id');
-                    $claimedItems = [];
-
-                    foreach ($activeRation->items as $rationItem) {
-                        $multiplier = ($rationItem->allocation_type === 'per_family') ? 1 : max(1, (int) $family->headcount);
-                        $totalDeduction = $rationItem->quantity_per_head * $multiplier;
-                        $inventory = $inventoryItems->get($rationItem->inventory_item_id);
-
-                        if ($inventory && $inventory->total_stock >= $totalDeduction) {
-                            $inventory->decrement('total_stock', $totalDeduction);
-                        } else {
-                            $itemName = $inventory ? $inventory->item_name : 'Unknown Item';
-                            throw new \Exception("Insufficient inventory stock for {$itemName}.");
-                        }
-
-                        $claimedItems[] = [
-                            'item_name' => $inventory ? $inventory->item_name : 'Unknown Item',
-                            'quantity' => $totalDeduction,
-                            'unit_type' => $inventory ? $inventory->unit_type : '',
-                        ];
-                    }
-                }
+                // 3. Allocate Available Rations (never block emergency walk-in shelter check-in on low stock)
+                $allocation = $this->allocateActiveRations($family, max(1, (int) $family->headcount));
+                $activeRation = $allocation['active_ration'];
+                $claimedItems = $allocation['claimed_items'];
+                $shortageWarnings = $allocation['shortage_warnings'];
 
                 // 4. Create Evacuation Log
                 $log = EvacuationLog::create([
@@ -522,10 +450,14 @@ class CheckInController extends Controller
                     'checkin_method' => 'walk_in_manual',
                     'walk_in_voucher' => $voucher,
                     'vulnerabilities' => $request->vulnerabilities ?? [],
-                    'ration_claimed' => $activeRation !== null,
+                    'ration_claimed' => $allocation['ration_claimed'],
                     'checked_in_at' => now(),
                     'claimed_ration_items' => $claimedItems,
                 ]);
+
+                if (! empty($shortageWarnings)) {
+                    $msg .= ' ⚠️ ' . implode(' ', $shortageWarnings);
+                }
 
                 return [
                     'action' => 'rapid_checkin',
@@ -533,6 +465,7 @@ class CheckInController extends Controller
                     'family' => $family,
                     'log' => $log,
                     'voucher' => $voucher,
+                    'shortage_warnings' => $shortageWarnings,
                     'ration_applied' => $activeRation ? $activeRation->name : 'No active ration template.',
                     'message' => $msg,
                     'generated_qr_hash' => $qrHash,
@@ -1009,6 +942,61 @@ class CheckInController extends Controller
                 'cho_medical_alert_recommended' => ($infants + $pregnant + $seniors + $pwds + $maintenanceMeds) >= 3,
             ],
         ]);
+    }
+
+    /**
+     * Allocate items from the active LGU ration template.
+     * Emergency shelter check-in must NEVER fail just because a relief supply item is out of stock:
+     * available items are deducted normally, while depleted items are skipped and reported in shortage_warnings.
+     */
+    protected function allocateActiveRations(FamilyProfile $family, int $effectiveHeadcount): array
+    {
+        $activeRation = RationTemplate::with('items.inventoryItem')->where('is_active', true)->first();
+        $claimedItems = null;
+        $shortageWarnings = [];
+
+        if ($activeRation && $activeRation->items->isNotEmpty()) {
+            $inventoryItemIds = $activeRation->items->pluck('inventory_item_id')->unique()->sort()->toArray();
+            $inventoryItems = InventoryItem::lockForUpdate()->whereIn('id', $inventoryItemIds)->get()->keyBy('id');
+            $claimedItems = [];
+
+            foreach ($activeRation->items as $rationItem) {
+                if ($rationItem->allocation_type === 'per_family') {
+                    $multiplier = 1;
+                } elseif ($rationItem->allocation_type === 'per_female') {
+                    $femaleCount = $family->resolveFemaleRationCount($effectiveHeadcount);
+                    $multiplier = max(1, $femaleCount);
+                } else {
+                    $multiplier = max(1, $effectiveHeadcount);
+                }
+                $totalDeduction = $rationItem->quantity_per_head * $multiplier;
+                $inventory = $inventoryItems->get($rationItem->inventory_item_id);
+
+                if ($inventory && $inventory->total_stock >= $totalDeduction) {
+                    $inventory->decrement('total_stock', $totalDeduction);
+                    $claimedItems[] = [
+                        'item_name' => $inventory->item_name,
+                        'quantity' => $totalDeduction,
+                        'unit_type' => $inventory->unit_type ?? '',
+                    ];
+                } else {
+                    $itemName = $inventory ? $inventory->item_name : 'Unknown Item';
+                    $available = $inventory ? (int) $inventory->total_stock : 0;
+                    $shortageWarnings[] = "Insufficient stock for {$itemName} (needed {$totalDeduction}, available {$available}) — skipped; please restock.";
+                }
+            }
+        }
+
+        $rationClaimed = $activeRation !== null && (
+            $activeRation->items->isEmpty() || ! empty($claimedItems)
+        );
+
+        return [
+            'active_ration' => $activeRation,
+            'claimed_items' => $claimedItems,
+            'ration_claimed' => $rationClaimed,
+            'shortage_warnings' => $shortageWarnings,
+        ];
     }
 
     /**

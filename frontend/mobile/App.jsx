@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { View } from 'react-native';
+import { Alert, AppState, View } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import NetInfo from '@react-native-community/netinfo';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -13,7 +13,11 @@ import { getEcho, disconnectEcho } from './src/services/echo';
 import { useResidentStore } from './src/context/useResidentStore';
 import { ErrorBoundary } from './src/components/common/ErrorBoundary';
 import NetworkStatusBar from './src/components/common/NetworkStatusBar';
-import { flushOfflineSosQueue } from './src/services/offlineSosQueue';
+import {
+  flushOfflineSosQueue,
+  getOfflineSosCount,
+  subscribeOfflineSosEnqueued,
+} from './src/services/offlineSosQueue';
 
 // ─── Global notification handler — show alerts even when app is in foreground ───
 try {
@@ -32,25 +36,129 @@ function App() {
   const [isOffline, setIsOffline] = useState(false);
 
   useEffect(() => {
-    // ── Network status listener ──
-    const unsubscribeNetInfo = NetInfo.addEventListener(state => {
-      setIsOffline(state.isConnected === false);
-      if (state.isConnected === true) {
-        flushOfflineSosQueue()
-          .then(result => {
-            if (result.sent > 0) {
-              console.log(`[SOS] Transmitted ${result.sent} queued emergency request(s).`);
+    let settleTimer = null;
+    let retryInterval = null;
+    let disposed = false;
+
+    const clearPendingTimers = () => {
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      if (retryInterval) {
+        clearInterval(retryInterval);
+        retryInterval = null;
+      }
+    };
+
+    const ensureRetryLoop = () => {
+      if (disposed || retryInterval) return;
+      retryInterval = setInterval(() => {
+        NetInfo.fetch()
+          .then((netState) => {
+            if (netState.isConnected === true && netState.isInternetReachable !== false) {
+              attemptSosFlush(false);
             }
           })
-          .catch(error => console.warn('[SOS] Queue sync failed:', error.message));
+          .catch(() => {});
+      }, 15_000);
+    };
+
+    const attemptSosFlush = (scheduleSettleRetry = true) => {
+      if (disposed) return;
+      flushOfflineSosQueue()
+        .then(async (result) => {
+          if (disposed) return;
+          if (result.sent > 0) {
+            console.log(`[SOS] Transmitted ${result.sent} queued emergency request(s).`);
+            queryClient.invalidateQueries({ queryKey: ['active-sos'] });
+            queryClient.invalidateQueries({ queryKey: ['resident-map-data'] });
+
+            const title = '🚨 Queued SOS Transmitted';
+            const body =
+              result.sent === 1
+                ? 'Your offline emergency SOS alert has been delivered to CDRRMO Dispatch.'
+                : `${result.sent} queued offline SOS alerts have been delivered to CDRRMO Dispatch.`;
+
+            Notifications.scheduleNotificationAsync({
+              content: {
+                title,
+                body,
+                sound: true,
+                channelId: 'emergency',
+                priority: Notifications.AndroidNotificationPriority.MAX,
+                data: { type: 'sos_queue_synced', sent: result.sent },
+              },
+              trigger: null,
+            }).catch(() => {});
+
+            if (AppState.currentState === 'active') {
+              Alert.alert(title, body);
+            }
+          }
+
+          if (result.remaining > 0) {
+            ensureRetryLoop();
+            if (scheduleSettleRetry && !settleTimer) {
+              // Android/iOS NetInfo often fires isConnected=true 1-3s before DNS/TLS sockets settle
+              settleTimer = setTimeout(() => {
+                settleTimer = null;
+                attemptSosFlush(false);
+              }, 3500);
+            }
+          } else if (retryInterval) {
+            clearInterval(retryInterval);
+            retryInterval = null;
+          }
+        })
+        .catch((error) => {
+          console.warn('[SOS] Queue sync failed:', error.message);
+          ensureRetryLoop();
+        });
+    };
+
+    // ── Network status listener (handles offline -> online transitions & DNS settle delay) ──
+    const unsubscribeNetInfo = NetInfo.addEventListener((state) => {
+      const online = state.isConnected === true && state.isInternetReachable !== false;
+      setIsOffline(state.isConnected === false);
+      if (online) {
+        attemptSosFlush(true);
       }
     });
-    NetInfo.fetch().then(state => {
-      if (state.isConnected === true) {
-        flushOfflineSosQueue()
-          .catch(error => console.warn('[SOS] Initial queue sync failed:', error.message));
+
+    // ── App foreground listener (flushes queued SOS when user returns to app) ──
+    const appStateSubscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        NetInfo.fetch()
+          .then((netState) => {
+            if (netState.isConnected === true && netState.isInternetReachable !== false) {
+              attemptSosFlush(true);
+            }
+          })
+          .catch(() => {});
       }
     });
+
+    // ── Immediate retry loop activation whenever an SOS is queued offline ──
+    const unsubscribeSosEnqueued = subscribeOfflineSosEnqueued(() => {
+      ensureRetryLoop();
+    });
+
+    // ── Initial mount check ──
+    getOfflineSosCount()
+      .then((count) => {
+        if (count > 0 && !disposed) {
+          ensureRetryLoop();
+          NetInfo.fetch()
+            .then((state) => {
+              if (state.isConnected === true && state.isInternetReachable !== false) {
+                attemptSosFlush(true);
+              }
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
 
     // ── Foreground notification tap listener ──
     const notificationListener = Notifications.addNotificationReceivedListener(notification => {
@@ -141,7 +249,11 @@ function App() {
       });
 
     return () => {
+      disposed = true;
+      clearPendingTimers();
       unsubscribeNetInfo();
+      appStateSubscription.remove();
+      unsubscribeSosEnqueued();
       notificationListener.remove();
       responseListener.remove();
       // P1: Clean up WebSocket connection to avoid stale subscriptions on re-mount

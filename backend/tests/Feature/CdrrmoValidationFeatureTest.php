@@ -229,6 +229,81 @@ test('cswdo nfi ration templates allocate per head and per family', function () 
     expect($dignity->fresh()->total_stock)->toBe(49);
 });
 
+test('shelter check-in succeeds with shortage warning when active ration item stock is insufficient', function () {
+    $staff = User::create([
+        'name' => 'CSWDO Intake Officer',
+        'email' => 'intake-shortage@test.local',
+        'password' => bcrypt('password'),
+        'role' => 'lgu_staff',
+        'operator_type' => 'shelter_manager',
+    ]);
+
+    $rice = InventoryItem::create([
+        'item_name' => 'Rice (25kg)',
+        'total_stock' => 100,
+        'unit_type' => 'sacks',
+    ]);
+    $blanket = InventoryItem::create([
+        'item_name' => 'Warm Blankets',
+        'total_stock' => 0,
+        'unit_type' => 'pcs',
+    ]);
+
+    $template = RationTemplate::create([
+        'name' => 'Standard Check-In Pack',
+        'is_active' => true,
+    ]);
+
+    RationTemplateItem::create([
+        'ration_template_id' => $template->id,
+        'inventory_item_id' => $rice->id,
+        'quantity_per_head' => 1,
+        'allocation_type' => 'per_head',
+    ]);
+    RationTemplateItem::create([
+        'ration_template_id' => $template->id,
+        'inventory_item_id' => $blanket->id,
+        'quantity_per_head' => 1,
+        'allocation_type' => 'per_head',
+    ]);
+
+    $shelter = Shelter::create([
+        'name' => 'Armor Village Covered Court',
+        'latitude' => 6.9180,
+        'longitude' => 122.0880,
+        'max_capacity' => 500,
+        'current_occupancy' => 0,
+        'status' => 'open',
+    ]);
+
+    $user = User::create([
+        'name' => 'Jenson Nega',
+        'email' => 'jenson@test.local',
+        'password' => bcrypt('password'),
+        'role' => 'resident',
+    ]);
+
+    FamilyProfile::create([
+        'user_id' => $user->id,
+        'headcount' => 7,
+        'barangay' => 'Tetuan',
+        'contact_number' => '09171234567',
+        'qr_code_hash' => 'FAMILY_SHORTAGE_TEST',
+    ]);
+
+    $res = $this->actingAs($staff)->postJson("/api/shelters/{$shelter->id}/check-in", [
+        'qr_code_hash' => 'FAMILY_SHORTAGE_TEST',
+        'actual_headcount' => 7,
+    ]);
+
+    $res->assertStatus(200);
+    expect($shelter->fresh()->current_occupancy)->toBe(7);
+    expect($rice->fresh()->total_stock)->toBe(93);
+    expect($blanket->fresh()->total_stock)->toBe(0);
+    expect($res->json('data.shortage_warnings'))->toBeArray()->not->toBeEmpty();
+    expect($res->json('data.shortage_warnings.0'))->toContain('Warm Blankets');
+});
+
 test('tumaga river corridor flood spots tiered activation tied to rain duration', function () {
     $admin = User::create([
         'name' => 'Admin User',
