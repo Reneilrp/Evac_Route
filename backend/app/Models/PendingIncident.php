@@ -10,7 +10,8 @@ class PendingIncident extends Model
         'reported_by', 'name', 'latitude', 'longitude',
         'hazard_type', 'severity_level', 'headcount', 'modifiers', 'description',
         'photo_path', 'photos', 'status', 'read_at', 'archived_at', 'reviewed_by', 'reviewed_at', 'review_note',
-        'hazard_id', 'validation_status', 'geometry_type', 'radius_meters', 'corridor_coordinates',
+        'hazard_id', 'merged_into_id', 'report_count', 'reporter_ids', 'merged_descriptions',
+        'validation_status', 'geometry_type', 'radius_meters', 'corridor_coordinates',
     ];
 
     protected $casts = [
@@ -20,8 +21,11 @@ class PendingIncident extends Model
         'photos' => 'array',
         'modifiers' => 'array',
         'corridor_coordinates' => 'array',
+        'reporter_ids' => 'array',
+        'merged_descriptions' => 'array',
         'headcount' => 'integer',
         'radius_meters' => 'integer',
+        'report_count' => 'integer',
     ];
 
     protected $appends = ['is_read', 'is_archived'];

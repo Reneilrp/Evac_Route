@@ -1,30 +1,21 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import api from './api';
+import {
+  OFFLINE_CHECKIN_QUEUE_KEY,
+  OFFLINE_RECENT_SCANS_KEY,
+  enqueueDeduplicatedCheckin,
+  extractCanonicalFamilyKey,
+} from '../utils/offlineCheckinDedup';
 
-export const OFFLINE_CHECKIN_QUEUE_KEY = 'OFFLINE_CHECKIN_QUEUE';
+export { OFFLINE_CHECKIN_QUEUE_KEY, OFFLINE_RECENT_SCANS_KEY, extractCanonicalFamilyKey };
 let flushPromise = null;
 
 /**
- * Enqueue a resident check-in locally when internet connectivity is unavailable.
+ * Enqueue a resident check-in locally when internet connectivity is unavailable,
+ * blocking duplicate scans for the same household even when TOTP hashes rotate.
  */
 export async function enqueueOfflineCheckin(payload) {
-  const stored = await AsyncStorage.getItem(OFFLINE_CHECKIN_QUEUE_KEY);
-  let queue = [];
-  try {
-    queue = stored ? JSON.parse(stored) : [];
-  } catch (error) {
-    console.warn('[CheckInQueue] Discarding malformed offline queue:', error.message);
-  }
-
-  const checkinItem = {
-    id: `checkin_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-    payload,
-    queuedAt: new Date().toISOString(),
-  };
-
-  queue.push(checkinItem);
-  await AsyncStorage.setItem(OFFLINE_CHECKIN_QUEUE_KEY, JSON.stringify(queue));
-  return checkinItem;
+  return enqueueDeduplicatedCheckin(payload, AsyncStorage);
 }
 
 /**
@@ -105,4 +96,5 @@ export function flushOfflineCheckinQueue() {
 
 export async function clearOfflineCheckinQueue() {
   await AsyncStorage.removeItem(OFFLINE_CHECKIN_QUEUE_KEY);
+  await AsyncStorage.removeItem(OFFLINE_RECENT_SCANS_KEY);
 }

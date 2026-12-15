@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Archive, ArchiveRestore, Radio, ShieldAlert } from 'lucide-react';
+import { Archive, ArchiveRestore, ChevronDown, ChevronUp, GitMerge, Radio, ShieldAlert } from 'lucide-react';
 import api from '../../services/api';
 import { getNearestBarangay } from '../../utils/mapHelper';
 import IncidentReviewModal from '../../components/incident/modals/IncidentReviewModal';
@@ -56,6 +56,8 @@ export default function IncidentReviewQueue() {
   const typeFilter = searchParams.get('type') || 'all';
 
   const setActiveTab = (tab) => {
+    setSelectedForMerge([]);
+    setMergeError('');
     setSearchParams(prev => {
       const next = new URLSearchParams(prev);
       next.set('tab', tab);
@@ -64,6 +66,8 @@ export default function IncidentReviewQueue() {
   };
 
   const setTypeFilter = (type) => {
+    setSelectedForMerge([]);
+    setMergeError('');
     setSearchParams(prev => {
       const next = new URLSearchParams(prev);
       next.set('type', type);
@@ -76,6 +80,9 @@ export default function IncidentReviewQueue() {
   const [note, setNote] = useState('');
   const [isFixedFloodSpot, setIsFixedFloodSpot] = useState(false);
   const [radiusMeters, setRadiusMeters] = useState(75);
+  const [selectedForMerge, setSelectedForMerge] = useState([]);
+  const [expandedCompiledIds, setExpandedCompiledIds] = useState({});
+  const [mergeError, setMergeError] = useState('');
   const queryClient = useQueryClient();
 
   useEffect(() => {
@@ -126,6 +133,30 @@ export default function IncidentReviewQueue() {
     },
   });
 
+  const mergeMutation = useMutation({
+    mutationFn: ({ primary_id, duplicate_ids }) =>
+      api.post('/incidents/merge', { primary_id, duplicate_ids }),
+    onSuccess: () => {
+      setSelectedForMerge([]);
+      setMergeError('');
+      queryClient.invalidateQueries({ queryKey: ['incidents'] });
+    },
+    onError: (err) => {
+      setMergeError(err?.response?.data?.message || 'Failed to consolidate selected reports.');
+    },
+  });
+
+  const toggleMergeSelection = (id) => {
+    setMergeError('');
+    setSelectedForMerge(prev =>
+      prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleCompiledNotes = (id) => {
+    setExpandedCompiledIds(prev => ({ ...prev, [id]: !prev[id] }));
+  };
+
   const rawIncidents = data?.data ?? data ?? [];
   const incidents = Array.isArray(rawIncidents) ? rawIncidents : [];
 
@@ -168,6 +199,50 @@ export default function IncidentReviewQueue() {
         </div>
       </div>
 
+      {/* Manual Merge Action Bar */}
+      {selectedForMerge.length > 0 && (activeTab === 'pending' || activeTab === 'approved') && (
+        <div className="mb-4 p-3 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-300 dark:border-sky-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-bold text-sky-900 dark:text-sky-200">
+            <GitMerge size={15} />
+            <span>
+              {selectedForMerge.length} report{selectedForMerge.length > 1 ? 's' : ''} selected
+              {selectedForMerge.length >= 2
+                ? ` — Primary: #${selectedForMerge[0]} (merges ${selectedForMerge.length - 1} duplicate${selectedForMerge.length > 2 ? 's' : ''})`
+                : ' — Select at least 1 more non-SOS report in the same area to consolidate'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedForMerge([]);
+                setMergeError('');
+              }}
+              className="px-3 py-1.5 text-xs font-bold rounded-lg bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              disabled={selectedForMerge.length < 2 || mergeMutation.isPending}
+              onClick={() => {
+                const [primary_id, ...duplicate_ids] = selectedForMerge;
+                mergeMutation.mutate({ primary_id, duplicate_ids });
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 cursor-pointer"
+            >
+              <GitMerge size={13} />
+              <span>{mergeMutation.isPending ? 'Merging...' : 'Merge into Primary'}</span>
+            </button>
+          </div>
+          {mergeError && (
+            <p className="w-full text-xs font-semibold text-rose-700 dark:text-rose-400">
+              {mergeError}
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Content */}
       {isLoading && (
         <div className="flex items-center justify-center h-48">
@@ -192,7 +267,10 @@ export default function IncidentReviewQueue() {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
         {incidents.map(incident => {
-          const isSos = incident.name?.startsWith('EMERGENCY SOS:') || Boolean(incident.modifiers);
+          const isSos =
+            incident.name?.startsWith('EMERGENCY SOS:') ||
+            (Array.isArray(incident.modifiers) && incident.modifiers.length > 0) ||
+            incident.hazard_type?.toLowerCase() === 'sos';
           const photos = incident.photo_urls && incident.photo_urls.length > 0
             ? incident.photo_urls
             : incident.photo_url ? [incident.photo_url] : [];
@@ -268,10 +346,16 @@ export default function IncidentReviewQueue() {
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2 mb-3">
+                  <div className="flex flex-wrap items-center gap-2 mb-3">
                     <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${HAZARD_COLORS[incident.hazard_type] ?? 'bg-gray-100 dark:bg-slate-800 text-gray-800 dark:text-slate-300'}`}>
                       {incident.hazard_type}
                     </span>
+                    {(incident.report_count ?? 1) > 1 && (
+                      <span className="inline-flex items-center gap-1 text-[11px] bg-sky-100 dark:bg-sky-950/70 text-sky-900 dark:text-sky-200 font-extrabold px-2 py-0.5 rounded-full border border-sky-300 dark:border-sky-800">
+                        <GitMerge size={11} />
+                        Compiled: {incident.report_count} reports
+                      </span>
+                    )}
                     {photos.length > 1 && (
                       <span className="text-[11px] bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold px-2 py-0.5 rounded-full border border-slate-200 dark:border-slate-700">
                         📸 {photos.length} Photos Attached
@@ -343,6 +427,49 @@ export default function IncidentReviewQueue() {
 
                   {incident.description && (
                     <p className="text-xs text-gray-500 dark:text-slate-400 mb-3 line-clamp-2">{incident.description}</p>
+                  )}
+
+                  {/* Expandable Merged Reports History */}
+                  {(incident.report_count ?? 1) > 1 && Array.isArray(incident.merged_descriptions) && incident.merged_descriptions.length > 0 && (
+                    <div className="mb-3 rounded-lg border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/30 p-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleCompiledNotes(incident.id)}
+                        className="w-full flex items-center justify-between text-[11px] font-bold text-sky-900 dark:text-sky-200 cursor-pointer"
+                        aria-expanded={Boolean(expandedCompiledIds[incident.id])}
+                      >
+                        <span>Compiled Citizen Notes ({incident.merged_descriptions.length})</span>
+                        {expandedCompiledIds[incident.id] ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                      </button>
+                      {expandedCompiledIds[incident.id] && (
+                        <ul className="mt-2 space-y-1.5 border-t border-sky-200 dark:border-sky-900/60 pt-2">
+                          {incident.merged_descriptions.map((entry, idx) => (
+                            <li key={idx} className="text-[11px] text-slate-700 dark:text-slate-300 leading-snug">
+                              <span className="font-bold text-slate-900 dark:text-slate-100">
+                                #{idx + 1} ({entry.severity_level || incident.severity_level}):
+                              </span>{' '}
+                              {entry.description || entry.name || 'Corroborating report in same area'}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+
+                  {!isSos && (activeTab === 'pending' || activeTab === 'approved') && (
+                    <label className="mb-3 flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={selectedForMerge.includes(incident.id)}
+                        onChange={() => toggleMergeSelection(incident.id)}
+                        className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                      />
+                      <span>
+                        {selectedForMerge[0] === incident.id
+                          ? 'Selected as Primary report for merge'
+                          : 'Select to merge with same-area report'}
+                      </span>
+                    </label>
                   )}
 
                   <div className="text-xs text-gray-500 dark:text-slate-400 mb-1">

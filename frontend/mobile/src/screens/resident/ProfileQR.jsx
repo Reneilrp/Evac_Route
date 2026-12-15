@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, ScrollView, Alert, Platform, Modal, TextInput, Switch, KeyboardAvoidingView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import QRCode from 'react-native-qrcode-svg';
-import { Phone, Bell, Users, LogOut, ShieldCheck, ChevronRight, MapPin, X, Sun, Moon, Edit3, Footprints, Bike, Car, Check, Vibrate, VibrateOff, Sparkles, Package, CheckCircle2, Clock, MailCheck, WifiOff } from 'lucide-react-native';
+import { Phone, Bell, Users, LogOut, ShieldCheck, ChevronRight, MapPin, X, Sun, Moon, Edit3, Footprints, Bike, Car, Check, Vibrate, VibrateOff, Sparkles, Package, CheckCircle2, Clock, MailCheck, WifiOff, Plus, Minus } from 'lucide-react-native';
 import { useResidentStore } from '../../context/useResidentStore';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
@@ -66,11 +66,30 @@ export default function ProfileQR({ navigation }) {
   const setTransportationMode = useResidentStore(state => state.setTransportationMode);
   const hapticFeedbackEnabled = useResidentStore(state => state.hapticFeedbackEnabled);
   const setHapticFeedbackEnabled = useResidentStore(state => state.setHapticFeedbackEnabled);
-  const { user, logout } = useAuth();
+  const { user, logout, updateUser } = useAuth();
+
+  const familyObj = user?.family_profile || user?.familyProfile || user?.family || {};
+  const effectiveId = profile?.user_id || user?.id || profile?.id || 1;
+  const effectiveFamilyId = familyObj.id || profile?.family_profile_id || profile?.id || user?.id || 1;
+  const effectiveName = profile?.name || user?.name || 'Resident';
+  const effectiveBarangay = profile?.barangay || familyObj.barangay || 'Tetuan';
+  const effectiveHeadcount = profile?.headcount || familyObj.headcount || 1;
+  const effectiveHeadSex = profile?.head_sex ?? familyObj.head_sex ?? 'unspecified';
+  const effectiveMaleCount = Number(profile?.male_count ?? familyObj.male_count ?? 0);
+  const effectiveFemaleCount = Number(profile?.female_count ?? familyObj.female_count ?? 0);
+  const effectivePwdCount = Number(profile?.pwd_count ?? familyObj.pwd_count ?? 0);
+  const effectiveSeniorCount = Number(profile?.senior_count ?? familyObj.senior_count ?? 0);
+  const effectiveInfantCount = Number(profile?.infant_count ?? familyObj.infant_count ?? 0);
+  const effectivePregnantCount = Number(profile?.pregnant_lactating_count ?? familyObj.pregnant_lactating_count ?? 0);
+  const effectiveTransportMode = transportationMode || profile?.transportation_mode || familyObj.transportation_mode || 'pedestrian';
+  const effectiveQrHash = familyObj.qr_code_hash || qrHash || `hash_${effectiveId}`;
 
   const [isHomeModalOpen, setIsHomeModalOpen] = useState(false);
   const [isTransportModalOpen, setIsTransportModalOpen] = useState(false);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [isEditingDemographics, setIsEditingDemographics] = useState(false);
+  const [isSavingDemographics, setIsSavingDemographics] = useState(false);
+  const [demoError, setDemoError] = useState('');
   const [homeLatInput, setHomeLatInput] = useState(homeLocation ? homeLocation[1].toString() : '6.9185');
   const [homeLngInput, setHomeLngInput] = useState(homeLocation ? homeLocation[0].toString() : '122.0882');
   const [homeBarangay, setHomeBarangay] = useState(effectiveBarangay);
@@ -122,14 +141,58 @@ export default function ProfileQR({ navigation }) {
     );
   };
 
-  const familyObj = user?.family_profile || user?.familyProfile || user?.family || {};
-  const effectiveId = profile?.user_id || user?.id || profile?.id || 1;
-  const effectiveFamilyId = familyObj.id || profile?.family_profile_id || profile?.id || user?.id || 1;
-  const effectiveName = profile?.name || user?.name || 'Resident';
-  const effectiveBarangay = profile?.barangay || familyObj.barangay || 'Tetuan';
-  const effectiveHeadcount = profile?.headcount || familyObj.headcount || 1;
-  const effectiveTransportMode = transportationMode || profile?.transportation_mode || familyObj.transportation_mode || 'pedestrian';
-  const effectiveQrHash = familyObj.qr_code_hash || qrHash || `hash_${effectiveId}`;
+  const [draftDemographics, setDraftDemographics] = useState({
+    head_sex: effectiveHeadSex,
+    male_count: effectiveMaleCount,
+    female_count: effectiveFemaleCount,
+    pwd_count: effectivePwdCount,
+    senior_count: effectiveSeniorCount,
+    infant_count: effectiveInfantCount,
+    pregnant_lactating_count: effectivePregnantCount,
+  });
+
+  const handleOpenDemoEdit = () => {
+    setDraftDemographics({
+      head_sex: effectiveHeadSex,
+      male_count: effectiveMaleCount,
+      female_count: effectiveFemaleCount,
+      pwd_count: effectivePwdCount,
+      senior_count: effectiveSeniorCount,
+      infant_count: effectiveInfantCount,
+      pregnant_lactating_count: effectivePregnantCount,
+    });
+    setDemoError('');
+    setIsEditingDemographics(true);
+  };
+
+  const handleSaveDemographics = async () => {
+    if (draftDemographics.male_count + draftDemographics.female_count > effectiveHeadcount) {
+      setDemoError(`Male + Female count cannot exceed household size (${effectiveHeadcount}).`);
+      return;
+    }
+    setIsSavingDemographics(true);
+    setDemoError('');
+    try {
+      if (!user?.offlineGuest) {
+        const res = await api.put('/user/profile', {
+          headcount: effectiveHeadcount,
+          ...draftDemographics,
+        });
+        const updated = res.data?.data || draftDemographics;
+        setProfileData({ ...(profile || {}), ...updated }, effectiveQrHash);
+        if (res.data?.user && updateUser) {
+          await updateUser(res.data.user);
+        }
+      } else {
+        setProfileData({ ...(profile || {}), ...draftDemographics }, effectiveQrHash);
+      }
+      setIsEditingDemographics(false);
+    } catch (err) {
+      setDemoError(err?.response?.data?.message || 'Unable to save demographic profile right now.');
+    } finally {
+      setIsSavingDemographics(false);
+    }
+  };
 
   const handleLogout = () => {
     setShowLogoutModal(true);
@@ -554,6 +617,162 @@ export default function ProfileQR({ navigation }) {
               </TouchableOpacity>
             </View>
           </View>
+        </View>
+
+        {/* ─── 3B. Household Demographics & Vulnerability Profile (Single-Surface View/Edit Parity) ─── */}
+        <View style={{
+          backgroundColor: colors.card,
+          borderRadius: 20,
+          padding: 14,
+          marginBottom: 16,
+          borderWidth: 1,
+          borderColor: colors.cardBorder,
+        }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+            <View>
+              <Text style={{ color: colors.textPrimary, fontSize: 13, fontWeight: '900' }}>
+                Household Profiling (DROMIC / CSWDO)
+              </Text>
+              <Text style={{ color: colors.textSecondary, fontSize: 10 }}>
+                Head Sex: {String(isEditingDemographics ? draftDemographics.head_sex : effectiveHeadSex).toUpperCase()} · Max {effectiveHeadcount} pax
+              </Text>
+            </View>
+            {!isEditingDemographics && (
+              <TouchableOpacity
+                onPress={handleOpenDemoEdit}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                  backgroundColor: colors.primaryGlow,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: colors.primary,
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Edit household demographics"
+              >
+                <Edit3 size={12} color={colors.primary} />
+                <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '800' }}>Edit</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+
+          {isEditingDemographics && (
+            <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
+              {[
+                { id: 'male', label: 'Male' },
+                { id: 'female', label: 'Female' },
+                { id: 'unspecified', label: 'Unspecified' },
+              ].map((opt) => {
+                const active = draftDemographics.head_sex === opt.id;
+                return (
+                  <TouchableOpacity
+                    key={opt.id}
+                    onPress={() => setDraftDemographics((prev) => ({ ...prev, head_sex: opt.id }))}
+                    style={{
+                      flex: 1,
+                      paddingVertical: 7,
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: active ? colors.primary : colors.border,
+                      backgroundColor: active ? colors.primaryGlow : colors.surfaceElevated,
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: active ? colors.primary : colors.textSecondary }}>
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          )}
+
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            {[
+              { key: 'male_count', label: 'Male', max: Math.max(0, effectiveHeadcount - draftDemographics.female_count), val: effectiveMaleCount },
+              { key: 'female_count', label: 'Female', max: Math.max(0, effectiveHeadcount - draftDemographics.male_count), val: effectiveFemaleCount },
+              { key: 'pwd_count', label: 'PWD', max: effectiveHeadcount, val: effectivePwdCount },
+              { key: 'senior_count', label: 'Senior (60+)', max: effectiveHeadcount, val: effectiveSeniorCount },
+              { key: 'infant_count', label: 'Infant (0–2)', max: effectiveHeadcount, val: effectiveInfantCount },
+              { key: 'pregnant_lactating_count', label: 'Pregnant/Lact.', max: effectiveHeadcount, val: effectivePregnantCount },
+            ].map((field) => (
+              <View
+                key={field.key}
+                style={{
+                  width: '48%',
+                  backgroundColor: colors.surfaceElevated,
+                  borderRadius: 12,
+                  padding: 10,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', color: colors.textSecondary, marginBottom: 6 }} numberOfLines={1}>
+                  {field.label}
+                </Text>
+                {isEditingDemographics ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <TouchableOpacity
+                      onPress={() => setDraftDemographics((prev) => ({ ...prev, [field.key]: Math.max(0, prev[field.key] - 1) }))}
+                      style={{ width: 44, height: 44, borderRadius: 10, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' }}
+                      accessibilityLabel={`Decrease ${field.label}`}
+                    >
+                      <Minus size={16} color={colors.textPrimary} />
+                    </TouchableOpacity>
+                    <Text style={{ fontSize: 16, fontWeight: '900', color: colors.textPrimary, minWidth: 22, textAlign: 'center' }}>
+                      {draftDemographics[field.key]}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => setDraftDemographics((prev) => ({ ...prev, [field.key]: Math.min(field.max, prev[field.key] + 1) }))}
+                      style={{ width: 44, height: 44, borderRadius: 10, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }}
+                      accessibilityLabel={`Increase ${field.label}`}
+                    >
+                      <Plus size={16} color="#ffffff" />
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <Text selectable style={{ fontSize: 16, fontWeight: '900', color: colors.textPrimary }}>
+                    {field.val}
+                  </Text>
+                )}
+              </View>
+            ))}
+          </View>
+
+          {!!demoError && (
+            <Text style={{ color: '#ef4444', fontSize: 11, fontWeight: '700', marginTop: 8 }}>
+              {demoError}
+            </Text>
+          )}
+
+          {isEditingDemographics && (
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 10, marginTop: 12 }}>
+              <TouchableOpacity
+                onPress={() => {
+                  setIsEditingDemographics(false);
+                  setDemoError('');
+                }}
+                disabled={isSavingDemographics}
+                style={{ flex: 1, paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.border, alignItems: 'center' }}
+              >
+                <Text style={{ color: colors.textSecondary, fontSize: 12, fontWeight: '800' }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handleSaveDemographics}
+                disabled={isSavingDemographics}
+                style={{ flex: 1, paddingVertical: 10, borderRadius: 10, backgroundColor: '#10b981', alignItems: 'center' }}
+              >
+                <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '800' }}>
+                  {isSavingDemographics ? 'Saving...' : 'Save Profile'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
         </View>
 
         {/* ─── 3. Clickable Action Menu List ─── */}

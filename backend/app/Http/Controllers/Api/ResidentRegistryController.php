@@ -16,6 +16,9 @@ class ResidentRegistryController extends Controller
     public function index(Request $request)
     {
         $search = $request->query('search');
+        $sex = strtolower(trim((string) $request->query('sex', '')));
+        $barangay = trim((string) $request->query('barangay', ''));
+        $perPage = max(1, min(1000, (int) $request->query('per_page', 25)));
 
         $query = FamilyProfile::with(['user', 'evacuationLogs.shelter']);
 
@@ -30,8 +33,61 @@ class ResidentRegistryController extends Controller
             });
         }
 
-        // Paginate by 25 records
-        $residents = $query->paginate(25);
+        if ($barangay !== '') {
+            $query->where('barangay', $barangay);
+        }
+
+        if ($request->boolean('has_pwd')) {
+            $query->where('pwd_count', '>', 0);
+        }
+        if ($request->boolean('has_senior')) {
+            $query->where('senior_count', '>', 0);
+        }
+        if ($request->boolean('has_infant')) {
+            $query->where('infant_count', '>', 0);
+        }
+        if ($request->boolean('has_pregnant')) {
+            $query->where('pregnant_lactating_count', '>', 0);
+        }
+
+        if ($sex === 'male') {
+            $query->where(function ($q) {
+                $q->where('head_sex', 'male')->orWhere('male_count', '>', 0);
+            });
+        } elseif ($sex === 'female') {
+            $query->where(function ($q) {
+                $q->where('head_sex', 'female')->orWhere('female_count', '>', 0);
+            });
+        }
+
+        // Compute aggregate demographics across matching households before pagination
+        $summaryQuery = clone $query;
+        $summaryRow = $summaryQuery->selectRaw('
+            COUNT(*) as total_households,
+            COALESCE(SUM(headcount), 0) as total_individuals,
+            COALESCE(SUM(male_count), 0) as total_male,
+            COALESCE(SUM(female_count), 0) as total_female,
+            COALESCE(SUM(pwd_count), 0) as total_pwd,
+            COALESCE(SUM(senior_count), 0) as total_senior,
+            COALESCE(SUM(infant_count), 0) as total_infant,
+            COALESCE(SUM(pregnant_lactating_count), 0) as total_pregnant_lactating,
+            COALESCE(SUM(CASE WHEN pwd_count > 0 THEN 1 ELSE 0 END), 0) as households_with_pwd
+        ')->first();
+
+        $demographicsSummary = [
+            'total_households' => (int) ($summaryRow->total_households ?? 0),
+            'total_individuals' => (int) ($summaryRow->total_individuals ?? 0),
+            'total_male' => (int) ($summaryRow->total_male ?? 0),
+            'total_female' => (int) ($summaryRow->total_female ?? 0),
+            'total_pwd' => (int) ($summaryRow->total_pwd ?? 0),
+            'total_senior' => (int) ($summaryRow->total_senior ?? 0),
+            'total_infant' => (int) ($summaryRow->total_infant ?? 0),
+            'total_pregnant_lactating' => (int) ($summaryRow->total_pregnant_lactating ?? 0),
+            'households_with_pwd' => (int) ($summaryRow->households_with_pwd ?? 0),
+        ];
+
+        // Paginate records
+        $residents = $query->paginate($perPage);
 
         // Transform collection to aggregate stats and details
         $residents->getCollection()->transform(function ($profile) {
@@ -47,6 +103,13 @@ class ResidentRegistryController extends Controller
                 'id' => $profile->id,
                 'name' => $profile->user?->name ?? 'N/A',
                 'headcount' => $profile->headcount,
+                'head_sex' => $profile->head_sex ?? 'unspecified',
+                'male_count' => (int) ($profile->male_count ?? 0),
+                'female_count' => (int) ($profile->female_count ?? 0),
+                'pwd_count' => (int) ($profile->pwd_count ?? 0),
+                'senior_count' => (int) ($profile->senior_count ?? 0),
+                'infant_count' => (int) ($profile->infant_count ?? 0),
+                'pregnant_lactating_count' => (int) ($profile->pregnant_lactating_count ?? 0),
                 'contact_number' => $profile->contact_number,
                 'barangay' => $profile->barangay,
                 'qr_code_hash' => $profile->qr_code_hash,
@@ -73,6 +136,7 @@ class ResidentRegistryController extends Controller
         return response()->json([
             'status' => 'success',
             'data' => $residents,
+            'demographics_summary' => $demographicsSummary,
         ], 200);
     }
 }

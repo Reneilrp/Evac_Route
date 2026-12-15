@@ -54,7 +54,7 @@ class ResidentStatusController extends Controller
                         if ($item->allocation_type === 'per_family') {
                             $multiplier = 1;
                         } elseif ($item->allocation_type === 'per_female') {
-                            $femaleCount = (int) ($family->female_count ?? ceil((int) $family->headcount / 2));
+                            $femaleCount = $family->resolveFemaleRationCount((int) $family->headcount);
                             $multiplier = max(1, $femaleCount);
                         } else {
                             $multiplier = max(1, (int) $family->headcount);

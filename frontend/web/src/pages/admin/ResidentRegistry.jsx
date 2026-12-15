@@ -7,6 +7,11 @@ import ResidentHistoryModal from '../../components/resident/modals/ResidentHisto
 export default function ResidentRegistry() {
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [sexFilter, setSexFilter] = useState("");
+  const [hasPwdFilter, setHasPwdFilter] = useState(false);
+  const [hasSeniorFilter, setHasSeniorFilter] = useState(false);
+  const [hasInfantFilter, setHasInfantFilter] = useState(false);
+  const [hasPregnantFilter, setHasPregnantFilter] = useState(false);
   const [page, setPage] = useState(1);
   const [selectedResident, setSelectedResident] = useState(null);
 
@@ -31,13 +36,27 @@ export default function ResidentRegistry() {
 
   // Fetch paginated residents list
   const { data: residentsData, isLoading } = useQuery({
-    queryKey: ["residents-registry", page, debouncedSearch],
+    queryKey: [
+      "residents-registry",
+      page,
+      debouncedSearch,
+      sexFilter,
+      hasPwdFilter,
+      hasSeniorFilter,
+      hasInfantFilter,
+      hasPregnantFilter,
+    ],
     queryFn: () =>
       api
         .get("/residents", {
           params: {
             page,
             search: debouncedSearch,
+            ...(sexFilter ? { sex: sexFilter } : {}),
+            ...(hasPwdFilter ? { has_pwd: 1 } : {}),
+            ...(hasSeniorFilter ? { has_senior: 1 } : {}),
+            ...(hasInfantFilter ? { has_infant: 1 } : {}),
+            ...(hasPregnantFilter ? { has_pregnant: 1 } : {}),
           },
         })
         .then((res) => res.data),
@@ -46,6 +65,7 @@ export default function ResidentRegistry() {
 
   const residents = residentsData?.data?.data || [];
   const pagination = residentsData?.data || {};
+  const demoSummary = residentsData?.demographics_summary || {};
 
   const today = new Date().toLocaleDateString("en-US", {
     month: "long",
@@ -55,21 +75,37 @@ export default function ResidentRegistry() {
 
   const handleExportCSV = async () => {
     try {
-      const res = await api.get('/residents', { params: { per_page: 1000, search: debouncedSearch } });
+      const res = await api.get('/residents', {
+        params: {
+          per_page: 1000,
+          search: debouncedSearch,
+          ...(sexFilter ? { sex: sexFilter } : {}),
+          ...(hasPwdFilter ? { has_pwd: 1 } : {}),
+          ...(hasSeniorFilter ? { has_senior: 1 } : {}),
+          ...(hasInfantFilter ? { has_infant: 1 } : {}),
+          ...(hasPregnantFilter ? { has_pregnant: 1 } : {}),
+        },
+      });
       const allResidents = res.data?.data?.data || residents;
 
-      let csv = `ID,Family Head,Contact Number,Barangay,Family Size,Special Needs,Total Stays,Total Rations Claimed,Current Status\n`;
+      let csv = `ID,Family Head,Head Sex,Contact Number,Barangay,Family Size,Male,Female,PWD,Senior,Infant,Pregnant/Lactating,Total Stays,Total Rations Claimed,Current Status\n`;
       allResidents.forEach(r => {
         const id = r.id || '';
         const name = (r.name || '').replace(/"/g, '""');
-        const contact = (r.contact_number || r.contact || 'N/A').replace(/"/g, '""');
+        const headSex = (r.head_sex || 'unspecified').replace(/"/g, '""');
+        const contact = (r.contact_number || 'N/A').replace(/"/g, '""');
         const brgy = (r.barangay || 'N/A').replace(/"/g, '""');
-        const size = r.family_size || 1;
-        const needs = (r.special_needs || 'None').replace(/"/g, '""');
-        const stays = r.check_ins_count ?? (r.check_ins?.length ?? 0);
-        const rations = r.rations_count ?? (r.rations?.length ?? 0);
-        const status = r.active_check_in ? 'Evacuated' : 'Cleared / Decamped';
-        csv += `"${id}","${name}","${contact}","${brgy}","${size}","${needs}","${stays}","${rations}","${status}"\n`;
+        const size = r.headcount ?? 1;
+        const male = r.male_count ?? 0;
+        const female = r.female_count ?? 0;
+        const pwd = r.pwd_count ?? 0;
+        const senior = r.senior_count ?? 0;
+        const infant = r.infant_count ?? 0;
+        const pregnant = r.pregnant_lactating_count ?? 0;
+        const stays = r.total_checkins ?? 0;
+        const rations = r.total_rations_claimed ?? 0;
+        const status = r.current_status === 'checked_in' ? 'Checked In' : 'Checked Out';
+        csv += `"${id}","${name}","${headSex}","${contact}","${brgy}","${size}","${male}","${female}","${pwd}","${senior}","${infant}","${pregnant}","${stays}","${rations}","${status}"\n`;
       });
 
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -108,10 +144,27 @@ export default function ResidentRegistry() {
         </button>
       </div>
 
+      {/* Disaggregated Demographics Summary Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
+        {[
+          { label: "Male", value: demoSummary.total_male ?? 0, tone: "text-sky-700 dark:text-sky-400" },
+          { label: "Female", value: demoSummary.total_female ?? 0, tone: "text-rose-700 dark:text-rose-400" },
+          { label: "PWD", value: demoSummary.total_pwd ?? 0, tone: "text-amber-700 dark:text-amber-400" },
+          { label: "Seniors (60+)", value: demoSummary.total_senior ?? 0, tone: "text-slate-900 dark:text-slate-100" },
+          { label: "Infants (0–2)", value: demoSummary.total_infant ?? 0, tone: "text-emerald-700 dark:text-emerald-400" },
+          { label: "Pregnant / Lact.", value: demoSummary.total_pregnant_lactating ?? 0, tone: "text-amber-700 dark:text-amber-300" },
+        ].map((card) => (
+          <div key={card.label} className="bg-white dark:bg-slate-900 rounded-xl p-3 border border-slate-200 dark:border-slate-800 shadow-xs">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">{card.label}</p>
+            <p className={`text-xl font-black mt-0.5 ${card.tone}`}>{card.value}</p>
+          </div>
+        ))}
+      </div>
+
       <div className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden">
-        {/* Search Bar */}
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-gray-50/50 dark:bg-slate-950/50 flex items-center justify-between">
-          <div className="relative w-80">
+        {/* Search & Demographic Filters Bar */}
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-gray-50/50 dark:bg-slate-950/50 flex flex-wrap items-center justify-between gap-3">
+          <div className="relative w-full sm:w-80">
             <Search
               className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
               size={18}
@@ -123,6 +176,42 @@ export default function ResidentRegistry() {
               onChange={(e) => setSearch(e.target.value)}
               className="w-full pl-10 pr-4 py-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg text-sm text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter by Sex"
+              value={sexFilter}
+              onChange={(e) => {
+                setSexFilter(e.target.value);
+                setPage(1);
+              }}
+              className="px-3 py-2 text-xs font-bold rounded-lg bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-slate-800 dark:text-slate-200"
+            >
+              <option value="">All Sexes</option>
+              <option value="male">Has Male</option>
+              <option value="female">Has Female</option>
+            </select>
+
+            {[
+              { label: "PWD", active: hasPwdFilter, toggle: () => { setHasPwdFilter(v => !v); setPage(1); } },
+              { label: "Senior", active: hasSeniorFilter, toggle: () => { setHasSeniorFilter(v => !v); setPage(1); } },
+              { label: "Infant", active: hasInfantFilter, toggle: () => { setHasInfantFilter(v => !v); setPage(1); } },
+              { label: "Pregnant", active: hasPregnantFilter, toggle: () => { setHasPregnantFilter(v => !v); setPage(1); } },
+            ].map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                onClick={chip.toggle}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition cursor-pointer ${
+                  chip.active
+                    ? "bg-amber-400 text-slate-950 border-amber-500"
+                    : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700"
+                }`}
+              >
+                {chip.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -145,6 +234,7 @@ export default function ResidentRegistry() {
                   <th className="py-3.5 px-6 font-semibold">Family Head</th>
                   <th className="py-3.5 px-6 font-semibold">Barangay</th>
                   <th className="py-3.5 px-6 font-semibold">Family Size</th>
+                  <th className="py-3.5 px-6 font-semibold">Demographics (M/F/PWD)</th>
                   <th className="py-3.5 px-6 font-semibold">Current Status</th>
                   <th className="py-3.5 px-6 font-semibold">Total Stays</th>
                   <th className="py-3.5 px-6 font-semibold">Rations Claimed</th>
@@ -155,7 +245,7 @@ export default function ResidentRegistry() {
                 {residents.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={7}
+                      colSpan={8}
                       className="py-12 text-center text-gray-400 dark:text-slate-500 font-medium"
                     >
                       {search ? "No matching records found." : "No registered families found."}
@@ -182,6 +272,31 @@ export default function ResidentRegistry() {
                         <span className="bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300 py-1 px-3 rounded-full text-xs font-bold">
                           {res.headcount} Pax
                         </span>
+                      </td>
+                      <td className="py-4 px-6">
+                        <div className="flex flex-wrap gap-1 text-[11px] font-bold">
+                          <span className="px-2 py-0.5 rounded bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+                            M: {res.male_count ?? 0}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                            F: {res.female_count ?? 0}
+                          </span>
+                          {(res.pwd_count ?? 0) > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                              PWD: {res.pwd_count}
+                            </span>
+                          )}
+                          {(res.senior_count ?? 0) > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                              Sr: {res.senior_count}
+                            </span>
+                          )}
+                          {(res.infant_count ?? 0) > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300">
+                              Inf: {res.infant_count}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-4 px-6">
                         {res.current_status === "checked_in" ? (

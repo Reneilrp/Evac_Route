@@ -5,6 +5,7 @@ import {
   Users, Home, LifeBuoy, Package, Building2
 } from 'lucide-react';
 import { showSuccess } from '../../utils/toast';
+import SupplyDistributionFilterPanel from '../../components/reports/SupplyDistributionFilterPanel';
 
 export default function SituationReport() {
   const { data: sitrepData, isLoading, isRefetching, refetch } = useQuery({
@@ -22,6 +23,7 @@ export default function SituationReport() {
 
   const meta = sitrepData?.meta || {};
   const population = sitrepData?.population_summary || {};
+  const demographics = sitrepData?.population_demographics || {};
   const cccm = sitrepData?.cccm_summary || {};
   const srr = sitrepData?.srr_summary || {};
   const relief = sitrepData?.relief_summary || {};
@@ -153,6 +155,29 @@ export default function SituationReport() {
           </div>
         </div>
 
+        {/* Section 1B: Disaggregated IDP Demographics (DROMIC Sex & Vulnerability Profile) */}
+        <div className="mb-8">
+          <h3 className="text-xs font-black text-slate-900 dark:text-white print:text-gray-900 uppercase tracking-wider mb-3 flex items-center gap-2">
+            <Users size={16} className="text-sky-600 dark:text-sky-400" />
+            Disaggregated IDP Demographics Inside Evacuation Centers (Sex &amp; Vulnerability)
+          </h3>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            {[
+              { label: 'Male IDPs', value: demographics.male_count || 0, accent: 'text-sky-700 dark:text-sky-400' },
+              { label: 'Female IDPs', value: demographics.female_count || 0, accent: 'text-rose-700 dark:text-rose-400' },
+              { label: 'PWDs', value: demographics.pwd_count || 0, accent: 'text-amber-700 dark:text-amber-400' },
+              { label: 'Senior Citizens', value: demographics.senior_count || 0, accent: 'text-slate-900 dark:text-slate-100' },
+              { label: 'Infants (0–2 yrs)', value: demographics.infant_count || 0, accent: 'text-emerald-700 dark:text-emerald-400' },
+              { label: 'Pregnant / Lact.', value: demographics.pregnant_lactating_count || 0, accent: 'text-amber-700 dark:text-amber-300' },
+            ].map((item) => (
+              <div key={item.label} className="bg-slate-50 dark:bg-slate-950/60 print:bg-gray-50 p-3 rounded-lg border border-slate-200 dark:border-slate-800 print:border-gray-300">
+                <p className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 print:text-gray-600">{item.label}</p>
+                <p className={`text-xl font-black mt-1 ${item.accent} print:text-gray-900`}>{item.value}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+
         {/* Section 2: CCCM Evacuation Center Breakdown */}
         <div className="mb-8">
           <h3 className="text-sm font-black text-slate-900 dark:text-white print:text-gray-900 uppercase tracking-wider mb-3 flex items-center gap-2">
@@ -266,7 +291,10 @@ export default function SituationReport() {
           </div>
         </div>
 
-        {/* Section 4: Sign-off & Certification */}
+        {/* Section 4: Filterable Supplies Distributed per Evacuation Center */}
+        <SupplyDistributionFilterPanel title="4. Relief Supplies Distributed per Evacuation Center (Filterable)" />
+
+        {/* Section 5: Sign-off & Certification */}
         <div className="pt-8 mt-8 border-t border-slate-200 dark:border-slate-800 print:border-gray-300 grid grid-cols-2 text-center text-xs">
           <div>
             <p className="text-slate-500 dark:text-slate-400 print:text-gray-500 mb-8">Prepared &amp; Verified by:</p>

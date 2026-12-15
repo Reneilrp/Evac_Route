@@ -95,7 +95,8 @@ class CheckInController extends Controller
             // Start the Database Transaction with 5 retry attempts for high concurrency
             $result = DB::transaction(function () use ($request, $shelter_id) {
 
-                $family = FamilyProfile::verifyTotpPayload($request->qr_code_hash, true);
+                $isOfflineSync = $request->boolean('is_offline_sync') || $request->filled('client_scan_uuid');
+                $family = FamilyProfile::verifyTotpPayload($request->qr_code_hash, true, $isOfflineSync);
 
                 // Check if they are already checked into a shelter
                 $activeLog = EvacuationLog::where('family_profile_id', $family->id)
@@ -123,7 +124,22 @@ class CheckInController extends Controller
                 if ($activeLog) {
                     // Check if they are checked into the CURRENT shelter
                     if ($activeLog->shelter_id == $shelter_id) {
-                        // Perform checkout instead!
+                        // Guard offline-synced or explicitly check-in-scoped scans against duplicate check-in / accidental checkout
+                        if (
+                            $request->boolean('is_offline_sync')
+                            || $request->filled('client_scan_uuid')
+                            || $request->input('action') === 'checkin'
+                        ) {
+                            return [
+                                'action' => 'duplicate_blocked',
+                                'is_duplicate_scan' => true,
+                                'shelter' => $shelter,
+                                'log' => $activeLog,
+                                'message' => 'Duplicate offline scan ignored: IDP household is already checked into this shelter.',
+                            ];
+                        }
+
+                        // Perform explicit toggle checkout
                         $shelter->current_occupancy -= $activeLog->recorded_headcount;
                         if ($shelter->current_occupancy < 0) {
                             $shelter->current_occupancy = 0;
@@ -134,6 +150,7 @@ class CheckInController extends Controller
                         $shelter->save();
                         $this->safeBroadcast(new ShelterStatusUpdated($shelter));
 
+                        $activeLog->checked_out_at = now();
                         $activeLog->save();
 
                         return [
@@ -180,7 +197,7 @@ class CheckInController extends Controller
                                 if ($rationItem->allocation_type === 'per_family') {
                                     $multiplier = 1;
                                 } elseif ($rationItem->allocation_type === 'per_female') {
-                                    $femaleCount = (int) ($family->female_count ?? ceil((int) $family->headcount / 2));
+                                    $femaleCount = $family->resolveFemaleRationCount((int) $family->headcount);
                                     $multiplier = max(1, $femaleCount);
                                 } else {
                                     $multiplier = max(1, (int) $family->headcount);
@@ -305,7 +322,7 @@ class CheckInController extends Controller
                         if ($rationItem->allocation_type === 'per_family') {
                             $multiplier = 1;
                         } elseif ($rationItem->allocation_type === 'per_female') {
-                            $femaleCount = (int) ($family->female_count ?? ceil($effectiveHeadcount / 2));
+                            $femaleCount = $family->resolveFemaleRationCount($effectiveHeadcount);
                             $multiplier = max(1, $femaleCount);
                         } else {
                             $multiplier = $effectiveHeadcount;

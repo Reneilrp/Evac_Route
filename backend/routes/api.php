@@ -115,6 +115,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () use ($otpSendTh
 
     // Resident-Specific Routes
     Route::get('/my-status', [ResidentStatusController::class, 'myStatus']);
+    Route::match(['put', 'patch'], '/user/profile', [AuthController::class, 'updateFamilyProfile']);
     Route::get('/resident/map-data', [BundledApiController::class, 'getResidentMapData']);
     Route::get('/alerts', [BroadcastAlertController::class, 'index']);
     // P2: Store/refresh the Expo Push Token for server-initiated notifications
@@ -173,6 +174,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () use ($otpSendTh
 
         // 4. Incident Review Queue (residents' field reports)
         Route::get('/incidents', [IncidentController::class, 'index']);
+        Route::post('/incidents/merge', [IncidentController::class, 'merge']);
         Route::post('/incidents/{id}/approve', [IncidentController::class, 'approve']);
         Route::post('/incidents/{id}/validate', [IncidentController::class, 'validateReport']);
         Route::post('/incidents/{id}/dismiss', [IncidentController::class, 'dismiss']);
@@ -235,7 +237,8 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () use ($otpSendTh
         Route::post('/rescue/missions/{id}/unarchive', [RescueMissionController::class, 'unarchiveMission'])->whereNumber('id');
         Route::post('/rescue/missions/archive-completed', [RescueMissionController::class, 'archiveCompletedMissions']);
 
-        // 13. System Settings (Readable by all LGU staff and Admin)
+        // 13. System Settings & Per-Evacuation Relief Distribution Report (Readable by all LGU staff and Admin)
+        Route::get('/reports/supplies-distributed', [SitRepController::class, 'suppliesDistributed']);
         Route::get('/settings', [SettingController::class, 'index']);
 
         // Admin Only Settings Mutation

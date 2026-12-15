@@ -167,6 +167,8 @@ export default function StaffScanner() {
 
       setScanResult({
         hash: response.data.qr_code_hash || hash,
+        rawScanHash: hash,
+        familyId: response.data.family_id || parseTotpPayload(hash).familyId || null,
         familyName: response.data.family_name,
         headcount: response.data.headcount || 0,
         actualHeadcount: response.data.actual_headcount || response.data.headcount || 1,
@@ -193,6 +195,8 @@ export default function StaffScanner() {
         const extractedHeadcount = parsed.headcount || 1;
         setScanResult({
           hash: hash,
+          rawScanHash: hash,
+          familyId: parsed.familyId || null,
           familyName: `IDP Household #${extractedFamilyId} (Offline Token)`,
           headcount: extractedHeadcount,
           actualHeadcount: extractedHeadcount,
@@ -407,7 +411,9 @@ export default function StaffScanner() {
     setError(null);
 
     const checkinPayload = {
-      qr_code_hash: scanResult.hash,
+      qr_code_hash: scanResult.rawScanHash || scanResult.hash,
+      family_id: scanResult.familyId || undefined,
+      action: 'checkin',
       actual_headcount: actualHeadcount || scanResult.headcount || 1,
       target_shelter_id: targetShelterId,
       shelter_id: targetShelterId,
@@ -415,10 +421,16 @@ export default function StaffScanner() {
       claimed_nfi_items: selectedNfis,
     };
 
-    // If already in offline mode, queue directly
+    // If already in offline mode, queue directly with duplicate-scan guard
     if (scanResult.isOfflineMode) {
       try {
-        await enqueueOfflineCheckin(checkinPayload);
+        const enqueueRes = await enqueueOfflineCheckin(checkinPayload);
+        if (enqueueRes?.status === 'duplicate_blocked') {
+          Vibration.vibrate([0, 120, 80, 120]);
+          setError(enqueueRes.reason || 'Duplicate offline scan blocked: household already scanned for this shelter.');
+          setScanResult((prev) => (prev ? { ...prev, checkedIn: true, isQueuedOffline: true } : prev));
+          return;
+        }
         await refreshQueueCount();
         Vibration.vibrate([0, 150, 100, 150]);
         const admittedShelter = user?.assigned_shelter?.name || user?.assignedShelter?.name || 'Local Evacuation Center';
@@ -462,7 +474,13 @@ export default function StaffScanner() {
     } catch (err) {
       // If network dropped during submission, save to offline queue as fallback
       if (!err.response) {
-        await enqueueOfflineCheckin(checkinPayload);
+        const enqueueRes = await enqueueOfflineCheckin(checkinPayload);
+        if (enqueueRes?.status === 'duplicate_blocked') {
+          Vibration.vibrate([0, 120, 80, 120]);
+          setError(enqueueRes.reason || 'Duplicate offline scan blocked: household already queued.');
+          setScanResult((prev) => (prev ? { ...prev, checkedIn: true, isQueuedOffline: true } : prev));
+          return;
+        }
         await refreshQueueCount();
         Vibration.vibrate([0, 150, 100, 150]);
         const admittedShelter = user?.assigned_shelter?.name || user?.assignedShelter?.name || 'Assigned Shelter';

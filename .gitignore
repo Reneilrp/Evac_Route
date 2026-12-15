@@ -126,3 +126,6 @@ __pycache__/
 # App Binaries
 *.apk
 public/downloads/
+
+# Agent Planning Artifacts
+docs/superpowers/

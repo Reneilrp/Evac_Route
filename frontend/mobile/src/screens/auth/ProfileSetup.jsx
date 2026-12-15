@@ -86,6 +86,13 @@ export default function ProfileSetup({ navigation }) {
   // Step 2: Household Profile
   const [barangay, setBarangay] = useState('');
   const [headcount, setHeadcount] = useState(1);
+  const [headSex, setHeadSex] = useState('unspecified');
+  const [maleCount, setMaleCount] = useState(0);
+  const [femaleCount, setFemaleCount] = useState(0);
+  const [pwdCount, setPwdCount] = useState(0);
+  const [seniorCount, setSeniorCount] = useState(0);
+  const [infantCount, setInfantCount] = useState(0);
+  const [pregnantLactatingCount, setPregnantLactatingCount] = useState(0);
   const [transportationMode, setTransportationMode] = useState('pedestrian');
 
   // Errors & submission state
@@ -167,6 +174,18 @@ export default function ProfileSetup({ navigation }) {
       return;
     }
 
+    if (maleCount + femaleCount > headcount) {
+      setFieldErrors({ demographics: `Male (${maleCount}) + Female (${femaleCount}) cannot exceed total family members (${headcount}).` });
+      safeHaptic(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error));
+      return;
+    }
+
+    if (Math.max(pwdCount, seniorCount, infantCount, pregnantLactatingCount) > headcount) {
+      setFieldErrors({ demographics: `Vulnerability counts cannot exceed total family members (${headcount}).` });
+      safeHaptic(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error));
+      return;
+    }
+
     const fullName = [firstName.trim(), middleName.trim(), lastName.trim()]
       .filter(Boolean)
       .join(' ');
@@ -184,6 +203,13 @@ export default function ProfileSetup({ navigation }) {
         password,
         barangay: barangay.trim(),
         headcount,
+        head_sex: headSex,
+        male_count: maleCount,
+        female_count: femaleCount,
+        pwd_count: pwdCount,
+        senior_count: seniorCount,
+        infant_count: infantCount,
+        pregnant_lactating_count: pregnantLactatingCount,
         contact_number: cleanedPhone,
         transportation_mode: transportationMode,
       });
@@ -217,6 +243,13 @@ export default function ProfileSetup({ navigation }) {
           name: fullName,
           barangay: barangay.trim(),
           headcount,
+          head_sex: family?.head_sex ?? headSex,
+          male_count: family?.male_count ?? maleCount,
+          female_count: family?.female_count ?? femaleCount,
+          pwd_count: family?.pwd_count ?? pwdCount,
+          senior_count: family?.senior_count ?? seniorCount,
+          infant_count: family?.infant_count ?? infantCount,
+          pregnant_lactating_count: family?.pregnant_lactating_count ?? pregnantLactatingCount,
           contact_number: cleanedPhone,
           transportation_mode: transportationMode,
         },
@@ -549,6 +582,98 @@ export default function ProfileSetup({ navigation }) {
               <Text style={styles.helperText}>
                 Helps shelters prepare enough food, water, and space for everyone in your family.
               </Text>
+            </View>
+
+            {/* Disaggregated Household Profiling (Sex & PWD/Vulnerability) */}
+            <View style={[styles.inputGroup, { marginTop: 6 }]}>
+              <Text style={styles.label}>Household Head Sex</Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+                {[
+                  { id: 'male', label: 'Male' },
+                  { id: 'female', label: 'Female' },
+                  { id: 'unspecified', label: 'Prefer not to say' },
+                ].map((opt) => {
+                  const active = headSex === opt.id;
+                  return (
+                    <TouchableOpacity
+                      key={opt.id}
+                      onPress={() => {
+                        safeHaptic(() => Haptics.selectionAsync());
+                        setHeadSex(opt.id);
+                      }}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 10,
+                        borderRadius: 12,
+                        borderWidth: 1.5,
+                        borderColor: active ? colors.primary : colors.border,
+                        backgroundColor: active ? colors.primaryGlow : colors.surfaceElevated,
+                        alignItems: 'center',
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Head of household sex: ${opt.label}`}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: active ? colors.primary : colors.textSecondary }}>
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.label}>Household Breakdown (Male / Female / PWD / Priority)</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                {[
+                  { label: 'Male', value: maleCount, set: setMaleCount, max: Math.max(0, headcount - femaleCount) },
+                  { label: 'Female', value: femaleCount, set: setFemaleCount, max: Math.max(0, headcount - maleCount) },
+                  { label: 'PWD', value: pwdCount, set: setPwdCount, max: headcount },
+                  { label: 'Senior (60+)', value: seniorCount, set: setSeniorCount, max: headcount },
+                  { label: 'Infant (0–2)', value: infantCount, set: setInfantCount, max: headcount },
+                  { label: 'Pregnant/Lact.', value: pregnantLactatingCount, set: setPregnantLactatingCount, max: headcount },
+                ].map((item) => (
+                  <View
+                    key={item.label}
+                    style={{
+                      width: '48%',
+                      backgroundColor: colors.surfaceElevated,
+                      borderRadius: 12,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      padding: 10,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: colors.textSecondary, marginBottom: 6 }}>
+                      {item.label}
+                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <TouchableOpacity
+                        onPress={() => {
+                          clearFieldError('demographics');
+                          item.set((prev) => Math.max(0, prev - 1));
+                        }}
+                        style={{ width: 44, height: 44, borderRadius: 10, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Decrease ${item.label} count`}
+                      >
+                        <Minus size={18} color={colors.textPrimary} />
+                      </TouchableOpacity>
+                      <Text style={{ fontSize: 16, fontWeight: '900', color: colors.textPrimary }}>{item.value}</Text>
+                      <TouchableOpacity
+                        onPress={() => {
+                          clearFieldError('demographics');
+                          item.set((prev) => Math.min(item.max, prev + 1));
+                        }}
+                        style={{ width: 44, height: 44, borderRadius: 10, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Increase ${item.label} count`}
+                      >
+                        <Plus size={18} color="#ffffff" />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ))}
+              </View>
+              {renderFieldError(fieldErrors.demographics)}
             </View>
 
             <View style={[styles.inputGroup, { marginBottom: 4 }]}>
