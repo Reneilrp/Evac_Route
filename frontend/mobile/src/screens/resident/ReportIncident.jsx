@@ -465,10 +465,13 @@ export default function ReportIncident({ navigation, route }) {
         }
       });
 
-      await api.post('/incidents', formData, {
+      const response = await api.post('/incidents', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
         transformRequest: (data) => data,
       });
+
+      const wasMerged = Boolean(response?.data?.merged);
+      const compiledCount = Number(response?.data?.data?.report_count || 1);
 
       queryClient.invalidateQueries({ queryKey: ['my-incidents'] });
       resetForm();
@@ -476,9 +479,15 @@ export default function ReportIncident({ navigation, route }) {
 
       setConfirmModal({
         visible: true,
-        title: '⚡ Hazard Deployed to Live Map',
-        message: 'Your incident report is now active on the live evacuation map and routing system. CDRRMO is reviewing it for official validation badge.',
-        detail: 'Thank you for protecting your neighborhood.',
+        title: wasMerged
+          ? `🔗 Compiled into Area Report (${compiledCount} Reports)`
+          : '⚡ Hazard Deployed to Live Map',
+        message: wasMerged
+          ? 'Your report matched an active hazard within 250m and was automatically compiled into one consolidated incident entry. Severity and live routing were updated.'
+          : 'Your incident report is now active on the live evacuation map and routing system. CDRRMO is reviewing it for official validation badge.',
+        detail: wasMerged
+          ? `Consolidated citizen corroborations: ${compiledCount} reports for this area.`
+          : 'Thank you for protecting your neighborhood.',
         confirmText: 'Understood',
         cancelText: '',
         variant: 'success',

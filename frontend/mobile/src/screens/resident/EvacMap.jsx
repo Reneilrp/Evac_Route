@@ -124,6 +124,7 @@ export default function EvacMap({ navigation, route }) {
   const lastProcessedRefreshNonceRef = useRef(0);
   const isRecalculatingRouteRef = useRef(false);
   const lastFailedRouteAttemptAtRef = useRef(0);
+  const simulatedStalePreviewRef = useRef(false);
   const prevOfflineRef = useRef(false);
 
   // Map style switcher (defaults to dark in Dark Mode, standard streets in Light Mode)
@@ -1102,8 +1103,9 @@ export default function EvacMap({ navigation, route }) {
       && (Date.now() - lastFailedRouteAttemptAtRef.current) < 30_000;
 
     let shouldRecalculate = false;
-    if (shelterChanged || hazardsChanged || reconnected || manualRefreshRequested || autoCheck.shouldRecalculate) {
+    if (shelterChanged || hazardsChanged || reconnected || manualRefreshRequested || (autoCheck.shouldRecalculate && !simulatedStalePreviewRef.current)) {
       shouldRecalculate = true;
+      simulatedStalePreviewRef.current = false;
       lastProcessedRefreshNonceRef.current = routeRefreshNonce;
     } else if ((!lastRoutingLocation || !cachedRoute) && !recentlyFailed) {
       shouldRecalculate = true;
@@ -1285,8 +1287,18 @@ export default function EvacMap({ navigation, route }) {
   );
 
   const handleManualRouteRefresh = useCallback(() => {
+    simulatedStalePreviewRef.current = false;
     setRouteCalculatedAt(null);
     setRouteRefreshNonce((n) => n + 1);
+  }, []);
+
+  // Defense demo helper: long-press the offline freshness pill to fast-forward route age to 5 mins
+  const handleSimulateStaleRoute = useCallback(() => {
+    simulatedStalePreviewRef.current = true;
+    const now = Date.now();
+    setRouteCalculatedAt(now - 5 * 60 * 1000 - 5000);
+    setRouteAgeTick(now);
+    Vibration.vibrate([0, 90, 60, 90]);
   }, []);
 
   const routeGeoJSON = useMemo(() => {
@@ -2074,9 +2086,16 @@ export default function EvacMap({ navigation, route }) {
               elevation: 5,
             }}
           >
-            <Text style={{ color: '#E2E8F0', fontSize: 11, fontWeight: '700' }}>
-              {routeFreshness.label}
-            </Text>
+            <TouchableOpacity
+              onLongPress={handleSimulateStaleRoute}
+              delayLongPress={600}
+              activeOpacity={0.8}
+              accessibilityLabel="Offline route freshness status. Long press to test 5-minute stale alert."
+            >
+              <Text style={{ color: '#E2E8F0', fontSize: 11, fontWeight: '700' }}>
+                {routeFreshness.label}
+              </Text>
+            </TouchableOpacity>
             <TouchableOpacity
               onPress={handleManualRouteRefresh}
               accessibilityLabel="Refresh offline evacuation route"

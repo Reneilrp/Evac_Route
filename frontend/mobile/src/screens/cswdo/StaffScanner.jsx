@@ -12,6 +12,7 @@ import {
   Platform,
   KeyboardAvoidingView,
   Alert,
+  Modal,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
@@ -26,17 +27,24 @@ import {
   UserPlus,
   HeartHandshake,
   CloudOff,
+  ChevronDown,
+  FlaskConical,
+  CheckCircle2,
+  ShieldAlert,
+  X,
 } from 'lucide-react-native';
 import NetInfo from '@react-native-community/netinfo';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import api from '../../services/api';
+import { getOfflineShelters, saveShelters } from '../../services/offlineDb';
 import {
   enqueueOfflineCheckin,
   getOfflineCheckinCount,
   flushOfflineCheckinQueue,
 } from '../../services/offlineCheckinQueue';
-import { parseTotpPayload } from '../../utils/totpQr';
+import { enqueueDeduplicatedCheckin } from '../../utils/offlineCheckinDedup';
+import { parseTotpPayload, generateTotpPayload } from '../../utils/totpQr';
 import { spacing } from '../../styles/theme';
 
 import getStyles from '../../styles/StaffScanner.styles';
@@ -84,6 +92,15 @@ export default function StaffScanner() {
   const [donationLoading, setDonationLoading] = useState(false);
   const [dayPassLoading, setDayPassLoading] = useState(false);
 
+  // Offline-resilient shelter selector for unassigned marshals/admins + dedup simulation modal
+  const [availableShelters, setAvailableShelters] = useState([]);
+  const [selectedShelter, setSelectedShelter] = useState(
+    user?.assigned_shelter || user?.assignedShelter || null
+  );
+  const [shelterPickerVisible, setShelterPickerVisible] = useState(false);
+  const [dedupSimModal, setDedupSimModal] = useState(null);
+  const [dedupSimRunning, setDedupSimRunning] = useState(false);
+
   const isClaimingRef = useRef(false);
   const isCheckingInRef = useRef(false);
   const hasAutoPromptedRef = useRef(false);
@@ -99,10 +116,38 @@ export default function StaffScanner() {
     getOfflineCheckinCount().then((count) => {
       if (active) setOfflineQueueCount(count);
     });
+
+    const loadSheltersForDesk = async () => {
+      const assigned = user?.assigned_shelter || user?.assignedShelter;
+      if (assigned && active) {
+        setSelectedShelter((prev) => prev || assigned);
+      }
+      try {
+        const res = await api.get('/shelters');
+        const list = res.data?.data || res.data || [];
+        if (Array.isArray(list) && list.length > 0) {
+          saveShelters(list);
+          if (active) {
+            setAvailableShelters(list);
+            setSelectedShelter((prev) => prev || assigned || list[0]);
+          }
+          return;
+        }
+      } catch (_offlineErr) {
+        // Fall through to SQLite cached shelters when offline
+      }
+      const cached = getOfflineShelters();
+      if (Array.isArray(cached) && cached.length > 0 && active) {
+        setAvailableShelters(cached);
+        setSelectedShelter((prev) => prev || assigned || cached[0]);
+      }
+    };
+    loadSheltersForDesk();
+
     return () => {
       active = false;
     };
-  }, [isFocused]);
+  }, [isFocused, user]);
 
   // Auto-sync offline check-in queue upon network reconnection
   useEffect(() => {
@@ -139,19 +184,128 @@ export default function StaffScanner() {
 
   const getTargetShelterId = async () => {
     const assignedShelter = user?.assigned_shelter || user?.assignedShelter;
-    let targetShelterId = user?.assigned_shelter_id || assignedShelter?.id;
+    let targetShelterId =
+      selectedShelter?.id || user?.assigned_shelter_id || assignedShelter?.id;
+
     if (!targetShelterId) {
       try {
         const shelterRes = await api.get('/shelters');
         const list = shelterRes.data?.data || shelterRes.data || [];
         if (list.length > 0) {
+          saveShelters(list);
+          setAvailableShelters(list);
+          setSelectedShelter(list[0]);
           targetShelterId = list[0].id;
         }
       } catch (_e) {
-        // Fallback handled by caller
+        // Offline fallback: read locally cached SQLite shelters
       }
     }
+
+    if (!targetShelterId) {
+      const cached = getOfflineShelters();
+      if (Array.isArray(cached) && cached.length > 0) {
+        setAvailableShelters(cached);
+        setSelectedShelter(cached[0]);
+        targetShelterId = cached[0].id;
+      }
+    }
+
     return targetShelterId;
+  };
+
+  /**
+   * Defense Simulation Test: Runs the real offlineCheckinDedup engine in an isolated
+   * sandbox store to prove rotating 5-second TOTP rescans are blocked offline without
+   * polluting the live shelter queue.
+   */
+  const handleRunOfflineDedupSimulation = async () => {
+    if (dedupSimRunning) return;
+    setDedupSimRunning(true);
+    try {
+      const targetId = (await getTargetShelterId()) || 1;
+      const targetName =
+        selectedShelter?.name ||
+        user?.assigned_shelter?.name ||
+        user?.assignedShelter?.name ||
+        `Evacuation Center #${targetId}`;
+
+      const mem = new Map();
+      const simStorage = {
+        getItem: async (k) => (mem.has(k) ? mem.get(k) : null),
+        setItem: async (k, v) => { mem.set(k, v); },
+        removeItem: async (k) => { mem.delete(k); },
+      };
+
+      const baseNow = Date.now();
+      const qr1 = await generateTotpPayload({
+        familyId: 999,
+        headcount: 4,
+        secret: 'demo_totp_secret_999',
+        timestamp: Math.floor(baseNow / 1000),
+      });
+      const qr2 = await generateTotpPayload({
+        familyId: 999,
+        headcount: 4,
+        secret: 'demo_totp_secret_999',
+        timestamp: Math.floor(baseNow / 1000) + 6, // Rotated 6s later
+      });
+      const qr3 = await generateTotpPayload({
+        familyId: 1000,
+        headcount: 3,
+        secret: 'demo_totp_secret_1000',
+        timestamp: Math.floor(baseNow / 1000) + 7,
+      });
+
+      const step1 = await enqueueDeduplicatedCheckin(
+        { qr_code_hash: qr1.payload, shelter_id: targetId, actual_headcount: 4, family_name: 'Simulated Family #999' },
+        simStorage,
+        baseNow
+      );
+      const step2 = await enqueueDeduplicatedCheckin(
+        { qr_code_hash: qr2.payload, shelter_id: targetId, actual_headcount: 4, family_name: 'Simulated Family #999' },
+        simStorage,
+        baseNow + 6000
+      );
+      const step3 = await enqueueDeduplicatedCheckin(
+        { qr_code_hash: qr3.payload, shelter_id: targetId, actual_headcount: 3, family_name: 'Simulated Family #1000' },
+        simStorage,
+        baseNow + 7000
+      );
+
+      Vibration.vibrate([0, 90, 60, 90]);
+      setDedupSimModal({
+        shelterName: targetName,
+        shelterId: targetId,
+        steps: [
+          {
+            label: 'Scan #1 (T=0s · Family #999)',
+            hashPreview: `${qr1.payload.slice(0, 26)}...`,
+            status: step1.status,
+            queueCount: step1.queueCount,
+            detail: `Admitted to offline queue under canonical key family:999 (Queue: ${step1.queueCount})`,
+          },
+          {
+            label: 'Scan #2 (T+6s · Same Family, Rotated TOTP)',
+            hashPreview: `${qr2.payload.slice(0, 26)}...`,
+            status: step2.status,
+            queueCount: step2.queueCount,
+            detail: step2.reason || `Duplicate blocked — Queue remains ${step2.queueCount}`,
+          },
+          {
+            label: 'Scan #3 (T+7s · Different Family #1000)',
+            hashPreview: `${qr3.payload.slice(0, 26)}...`,
+            status: step3.status,
+            queueCount: step3.queueCount,
+            detail: `Distinct family permitted cleanly (Queue: ${step3.queueCount})`,
+          },
+        ],
+      });
+    } catch (err) {
+      Alert.alert('Simulation Error', err?.message || 'Unable to run offline deduplication test.');
+    } finally {
+      setDedupSimRunning(false);
+    }
   };
 
   const processQRHash = useCallback(async (hash) => {
@@ -583,7 +737,7 @@ export default function StaffScanner() {
   };
 
   const assignedShelterName =
-    user?.assigned_shelter?.name || user?.assignedShelter?.name || 'Tetuan Covered Court';
+    selectedShelter?.name || user?.assigned_shelter?.name || user?.assignedShelter?.name || 'Select Evacuation Center';
 
   // If permission object is not yet loaded from native bridge
   if (!permission) {
@@ -645,14 +799,42 @@ export default function StaffScanner() {
         <View style={{ flex: 1 }}>
           <Text style={styles.headerTitle}>CSWDO INTAKE &amp; RELIEF DESK</Text>
           <Text style={styles.headerSubtitle}>Operator: {user?.name || 'Gate Marshal'}</Text>
-          {(user?.assigned_shelter || user?.assignedShelter) && (
-            <View style={styles.shelterHeaderBadge}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+            <TouchableOpacity
+              onPress={() => availableShelters.length > 0 && setShelterPickerVisible(true)}
+              activeOpacity={0.75}
+              style={styles.shelterHeaderBadge}
+              accessibilityLabel="Select active evacuation center"
+            >
               <Home size={12} color="#60a5fa" />
               <Text style={styles.shelterBadgeText} numberOfLines={1}>
-                {user?.assigned_shelter?.name || user?.assignedShelter?.name}
+                {assignedShelterName}
               </Text>
-            </View>
-          )}
+              {availableShelters.length > 1 && <ChevronDown size={12} color="#60a5fa" />}
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={handleRunOfflineDedupSimulation}
+              disabled={dedupSimRunning}
+              activeOpacity={0.75}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                backgroundColor: 'rgba(245, 158, 11, 0.18)',
+                borderColor: '#f59e0b',
+                borderWidth: 1,
+                borderRadius: 999,
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+              }}
+              accessibilityLabel="Simulate offline QR deduplication test"
+            >
+              <FlaskConical size={11} color="#fbbf24" />
+              <Text style={{ color: '#fef08a', fontSize: 10, fontWeight: '800' }}>
+                {dedupSimRunning ? 'Testing...' : 'Test Offline Dedup'}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
       </View>
 
@@ -1074,6 +1256,171 @@ export default function StaffScanner() {
         shelterName={assignedShelterName}
         loading={donationLoading}
       />
+
+      {/* Active Evacuation Shelter Selector Modal (Works Online & Offline via SQLite Cache) */}
+      <Modal
+        visible={shelterPickerVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShelterPickerVisible(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' }}>
+          <View
+            style={{
+              backgroundColor: isDarkMode ? '#0f172a' : '#ffffff',
+              borderTopLeftRadius: 20,
+              borderTopRightRadius: 20,
+              padding: 18,
+              maxHeight: '70%',
+              paddingBottom: Math.max(24, insets.bottom + 12),
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+              <Text style={{ fontSize: 15, fontWeight: '900', color: colors.textPrimary }}>
+                Select Active Shelter Desk
+              </Text>
+              <TouchableOpacity
+                onPress={() => setShelterPickerVisible(false)}
+                style={{ padding: 6 }}
+                accessibilityLabel="Close shelter selector"
+              >
+                <X size={20} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView>
+              {availableShelters.map((s) => {
+                const isSelected = String(selectedShelter?.id) === String(s.id);
+                return (
+                  <TouchableOpacity
+                    key={s.id}
+                    onPress={() => {
+                      setSelectedShelter(s);
+                      setShelterPickerVisible(false);
+                    }}
+                    style={{
+                      paddingVertical: 12,
+                      paddingHorizontal: 14,
+                      borderRadius: 12,
+                      marginBottom: 8,
+                      borderWidth: 1.5,
+                      borderColor: isSelected ? '#0284c7' : colors.border,
+                      backgroundColor: isSelected ? 'rgba(2, 132, 199, 0.14)' : colors.surfaceElevated,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={{ fontSize: 13, fontWeight: '800', color: colors.textPrimary }}>
+                        {s.name}
+                      </Text>
+                      <Text style={{ fontSize: 11, color: colors.textSecondary }}>
+                        {s.barangay ? `Brgy. ${s.barangay}` : `Shelter #${s.id}`} · Cap: {s.current_occupancy ?? 0}/{s.max_capacity ?? '—'}
+                      </Text>
+                    </View>
+                    {isSelected && <CheckCircle2 size={18} color="#0284c7" />}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Offline QR Deduplication Live Simulation Result Modal */}
+      <Modal
+        visible={Boolean(dedupSimModal)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDedupSimModal(null)}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', padding: 18 }}>
+          <View
+            style={{
+              backgroundColor: isDarkMode ? '#0f172a' : '#ffffff',
+              borderRadius: 20,
+              padding: 18,
+              borderWidth: 1.5,
+              borderColor: '#f59e0b',
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <FlaskConical size={18} color="#f59e0b" />
+                <Text style={{ fontSize: 15, fontWeight: '900', color: colors.textPrimary }}>
+                  Offline QR Deduplication Test
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setDedupSimModal(null)} style={{ padding: 4 }}>
+                <X size={18} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <Text style={{ fontSize: 11.5, color: colors.textSecondary, marginBottom: 12 }}>
+              Target Desk: {dedupSimModal?.shelterName} (Sandbox test — live queue untouched)
+            </Text>
+
+            {dedupSimModal?.steps?.map((st, idx) => {
+              const blocked = st.status === 'duplicate_blocked';
+              return (
+                <View
+                  key={idx}
+                  style={{
+                    padding: 10,
+                    borderRadius: 12,
+                    marginBottom: 8,
+                    backgroundColor: blocked
+                      ? 'rgba(245, 158, 11, 0.16)'
+                      : 'rgba(16, 185, 129, 0.14)',
+                    borderWidth: 1,
+                    borderColor: blocked ? '#f59e0b' : '#10b981',
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 3 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: colors.textPrimary, flex: 1 }}>
+                      {st.label}
+                    </Text>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 4,
+                        backgroundColor: blocked ? '#f59e0b' : '#10b981',
+                        paddingHorizontal: 8,
+                        paddingVertical: 2,
+                        borderRadius: 999,
+                      }}
+                    >
+                      {blocked ? <ShieldAlert size={11} color="#0f172a" /> : <CheckCircle2 size={11} color="#ffffff" />}
+                      <Text style={{ fontSize: 10, fontWeight: '900', color: blocked ? '#0f172a' : '#ffffff' }}>
+                        {blocked ? 'BLOCKED' : 'QUEUED'}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={{ fontSize: 10, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', color: colors.textSecondary, marginBottom: 3 }}>
+                    QR: {st.hashPreview}
+                  </Text>
+                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: colors.textPrimary }}>
+                    {st.detail}
+                  </Text>
+                </View>
+              );
+            })}
+
+            <TouchableOpacity
+              onPress={() => setDedupSimModal(null)}
+              style={{
+                marginTop: 8,
+                backgroundColor: '#0284c7',
+                paddingVertical: 12,
+                borderRadius: 12,
+                alignItems: 'center',
+              }}
+            >
+              <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '900' }}>Done</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
