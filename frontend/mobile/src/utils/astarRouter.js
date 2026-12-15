@@ -1,4 +1,10 @@
 import { getZamboangaBaselineRoadGraph } from './zamboangaRoadGraph.js';
+import {
+  parseHazardCoordinates,
+  getHazardBoundingBox,
+  isPointInHazard,
+  doesSegmentIntersectHazard,
+} from './zamboangaGeo.js';
 
 // Robust Haversine distance calculator in meters
 export function getDistanceMeters(lat1, lon1, lat2, lon2) {
@@ -33,26 +39,174 @@ function getDb() {
 }
 
 /**
+ * Severity-driven passability matrix unified across Circle, Road Corridor, and Area Perimeter.
+ */
+export function isHazardImpassableForMode(hazard, transportationMode = 'pedestrian') {
+  if (!hazard) return false;
+  if (hazard.is_fixed_flood_spot && !hazard.is_active) return false;
+
+  const type = (hazard.hazard_type || 'flood').toString().toLowerCase();
+  const sev = (hazard.severity_level || 'medium').toString().toLowerCase();
+
+  if (['earthquake', 'siege', 'chemical_spill', 'chemical', 'building_fire', 'fire'].includes(type)) {
+    return true;
+  }
+
+  if (['landslide', 'road_block', 'debris', 'roadblock', 'structural_collapse'].includes(type)) {
+    return sev === 'high' || sev === 'critical';
+  }
+
+  if (type === 'flood') {
+    const mode = (transportationMode || 'pedestrian').toLowerCase();
+    const isBoat = mode === 'water_rescue' || mode === 'boat';
+    const isHighClearance =
+      mode === 'high_clearance_truck' || mode === '4_wheel' || mode === 'truck' || mode === '4x4';
+
+    if (sev === 'high' || sev === 'critical') {
+      return !isBoat;
+    }
+    if (sev === 'medium') {
+      return !isHighClearance;
+    }
+    if (sev === 'low') {
+      return isBoat;
+    }
+  }
+
+  return sev === 'high' || sev === 'critical';
+}
+
+function buildHazardExcludePoints(h) {
+  const pts = [];
+  const cLng = parseFloat(h.longitude);
+  const cLat = parseFloat(h.latitude);
+  const radMeters = parseFloat(h.radius_meters || 150);
+  const parsed = parseHazardCoordinates(h);
+
+  if (h.geometry_type === 'perimeter' && Array.isArray(parsed) && parsed.length >= 4) {
+    const uniqueVerts = parsed.slice(0, parsed.length - 1);
+    let cx = 0;
+    let cy = 0;
+    for (const [vx, vy] of uniqueVerts) {
+      cx += vx;
+      cy += vy;
+    }
+    cx /= uniqueVerts.length;
+    cy /= uniqueVerts.length;
+    pts.push(`point(${cx.toFixed(6)} ${cy.toFixed(6)})`);
+    const step = Math.max(1, Math.floor(uniqueVerts.length / 4));
+    for (let i = 0; i < uniqueVerts.length && pts.length < 5; i += step) {
+      pts.push(`point(${uniqueVerts[i][0].toFixed(6)} ${uniqueVerts[i][1].toFixed(6)})`);
+    }
+    return pts;
+  }
+
+  if (h.geometry_type === 'road_corridor' && Array.isArray(parsed) && parsed.length >= 2) {
+    const firstPt = parsed[0];
+    const midPt = parsed[Math.floor(parsed.length / 2)];
+    const lastPt = parsed[parsed.length - 1];
+    pts.push(`point(${firstPt[0]} ${firstPt[1]})`);
+    pts.push(`point(${midPt[0]} ${midPt[1]})`);
+    pts.push(`point(${lastPt[0]} ${lastPt[1]})`);
+    return pts;
+  }
+
+  const deltaLat = radMeters / 111320;
+  const cosLat = Math.cos((cLat * Math.PI) / 180);
+  const deltaLng = radMeters / (111320 * (cosLat > 0 ? cosLat : 1));
+  pts.push(`point(${cLng} ${cLat})`);
+  pts.push(`point(${cLng} ${(cLat + deltaLat).toFixed(6)})`);
+  pts.push(`point(${cLng} ${(cLat - deltaLat).toFixed(6)})`);
+  pts.push(`point(${(cLng + deltaLng).toFixed(6)} ${cLat})`);
+  pts.push(`point(${(cLng - deltaLng).toFixed(6)} ${cLat})`);
+  return pts;
+}
+
+function pushPointOutsideHazard(pt, h) {
+  const parsed = parseHazardCoordinates(h);
+  if (h.geometry_type === 'perimeter' && Array.isArray(parsed) && parsed.length >= 4) {
+    // Project onto nearest polygon edge and push +40m outward away from centroid
+    const uniqueVerts = parsed.slice(0, parsed.length - 1);
+    let cx = 0;
+    let cy = 0;
+    for (const [vx, vy] of uniqueVerts) {
+      cx += vx;
+      cy += vy;
+    }
+    cx /= uniqueVerts.length;
+    cy /= uniqueVerts.length;
+
+    let bestProj = parsed[0];
+    let minD = Infinity;
+    const cosLat = Math.cos((pt[1] * Math.PI) / 180) || 1;
+    for (let i = 0; i < parsed.length - 1; i++) {
+      const a = parsed[i];
+      const b = parsed[i + 1];
+      const dx = (b[0] - a[0]) * cosLat;
+      const dy = b[1] - a[1];
+      const lenSq = dx * dx + dy * dy;
+      let t = 0;
+      if (lenSq > 1e-16) {
+        t = Math.max(0, Math.min(1, (((pt[0] - a[0]) * cosLat) * dx + (pt[1] - a[1]) * dy) / lenSq));
+      }
+      const proj = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+      const d = getDistanceMeters(pt[1], pt[0], proj[1], proj[0]);
+      if (d < minD) {
+        minD = d;
+        bestProj = proj;
+      }
+    }
+
+    let outDx = bestProj[0] - cx;
+    let outDy = bestProj[1] - cy;
+    let outLen = Math.hypot(outDx * cosLat, outDy);
+    if (outLen < 1e-9) {
+      outDx = 1;
+      outDy = 0;
+      outLen = 1;
+    }
+    const pushMeters = 40;
+    const dLat = (pushMeters / 110540) * (outDy / outLen);
+    const dLng = (pushMeters / (111320 * cosLat)) * ((outDx * cosLat) / outLen);
+    return [bestProj[0] + dLng, bestProj[1] + dLat];
+  }
+
+  const hLat = parseFloat(h.latitude);
+  const hLng = parseFloat(h.longitude);
+  const rad = parseFloat(h.radius_meters || 150);
+  const dLat = pt[1] - hLat;
+  const dLng = pt[0] - hLng;
+  let angle = Math.atan2(dLat, dLng);
+  if (isNaN(angle)) angle = 0;
+  const safeRad = h.geometry_type === 'road_corridor' ? 65 : rad + 50;
+  const deltaLat = (safeRad / 111320) * Math.sin(angle);
+  const cosLat = Math.cos((hLat * Math.PI) / 180);
+  const deltaLng = (safeRad / (111320 * (cosLat > 0 ? cosLat : 1))) * Math.cos(angle);
+  return [hLng + deltaLng, hLat + deltaLat];
+}
+
+/**
  * Fetches real-time Polyline Road-Snapped Route from Mapbox Directions API.
  * Ensures turn-by-turn road curves, highways, and street geometry fit precisely on Mapbox vector maps.
  */
-function sanitizePathFromHazards(pathCoords, activeHazards) {
+function sanitizePathFromHazards(pathCoords, activeHazards, mode = 'pedestrian', exemptIds = new Set()) {
   if (!activeHazards || activeHazards.length === 0 || !pathCoords || pathCoords.length < 2) {
     return pathCoords;
   }
+
+  const blockHazards = activeHazards.filter(
+    (h) => !exemptIds.has(h.id) && isHazardImpassableForMode(h, mode)
+  );
+  if (blockHazards.length === 0) return pathCoords;
 
   const cleanCoords = [];
   for (let i = 0; i < pathCoords.length; i++) {
     const pt = pathCoords[i];
     let insideHazard = null;
 
-    for (const h of activeHazards) {
-      const hLat = parseFloat(h.latitude);
-      const hLng = parseFloat(h.longitude);
-      const rad = parseFloat(h.radius_meters || 150);
-      const dist = getDistanceMeters(pt[1], pt[0], hLat, hLng);
-      if (dist <= rad + 10) {
-        insideHazard = { lat: hLat, lng: hLng, rad };
+    for (const h of blockHazards) {
+      if (isPointInHazard(pt, h, 10)) {
+        insideHazard = h;
         break;
       }
     }
@@ -60,19 +214,7 @@ function sanitizePathFromHazards(pathCoords, activeHazards) {
     if (!insideHazard) {
       cleanCoords.push(pt);
     } else {
-      // Calculate point pushed OUTSIDE the circle radius (at radius + 50 meters clearance)
-      const dLat = pt[1] - insideHazard.lat;
-      const dLng = pt[0] - insideHazard.lng;
-      let angle = Math.atan2(dLat, dLng);
-      if (isNaN(angle)) angle = 0;
-
-      const safeRad = insideHazard.rad + 50; // 50m safe buffer outside circle
-      const deltaLat = (safeRad / 111320) * Math.sin(angle);
-      const cosLat = Math.cos((insideHazard.lat * Math.PI) / 180);
-      const deltaLng = (safeRad / (111320 * (cosLat > 0 ? cosLat : 1))) * Math.cos(angle);
-
-      const pushedPt = [insideHazard.lng + deltaLng, insideHazard.lat + deltaLat];
-      cleanCoords.push(pushedPt);
+      cleanCoords.push(pushPointOutsideHazard(pt, insideHazard));
     }
   }
 
@@ -83,40 +225,19 @@ export async function fetchMapboxDirectionsRoute(userLocation, shelterLocation, 
   if (!mapboxToken || !userLocation || !shelterLocation) return null;
   
   const activeHazards = (hazards || []).filter(h => h.longitude && h.latitude && (h.is_active === true || h.is_active === 1 || h.is_active === '1'));
+  const enclosingHazards = activeHazards.filter(
+    (h) => isHazardImpassableForMode(h, mode) && isPointInHazard(userLocation, h, 0)
+  );
+  const enclosingIds = new Set(enclosingHazards.map((h) => h.id));
+  const avoidHazards = activeHazards.filter(
+    (h) => !enclosingIds.has(h.id) && isHazardImpassableForMode(h, mode)
+  );
   
   let excludeParam = '';
-  if (activeHazards.length > 0) {
+  if (avoidHazards.length > 0) {
     const excludePoints = [];
-    for (const h of activeHazards.slice(0, 3)) {
-      const cLng = parseFloat(h.longitude);
-      const cLat = parseFloat(h.latitude);
-      const radMeters = parseFloat(h.radius_meters || 150);
-
-      let parsedCorridor = h.corridor_coordinates;
-      if (typeof parsedCorridor === 'string') {
-        try { parsedCorridor = JSON.parse(parsedCorridor); } catch { parsedCorridor = null; }
-      }
-
-      if (h.geometry_type === 'road_corridor' && Array.isArray(parsedCorridor) && parsedCorridor.length >= 2) {
-        // Exclude start, midpoint, and end of the blocked road corridor
-        const firstPt = parsedCorridor[0];
-        const midPt = parsedCorridor[Math.floor(parsedCorridor.length / 2)];
-        const lastPt = parsedCorridor[parsedCorridor.length - 1];
-        excludePoints.push(`point(${firstPt[0]} ${firstPt[1]})`);
-        excludePoints.push(`point(${midPt[0]} ${midPt[1]})`);
-        excludePoints.push(`point(${lastPt[0]} ${lastPt[1]})`);
-      } else {
-        const deltaLat = radMeters / 111320;
-        const cosLat = Math.cos((cLat * Math.PI) / 180);
-        const deltaLng = radMeters / (111320 * (cosLat > 0 ? cosLat : 1));
-
-        // Center point + North, South, East, West perimeter points to block entire circular danger radius
-        excludePoints.push(`point(${cLng} ${cLat})`);
-        excludePoints.push(`point(${cLng} ${(cLat + deltaLat).toFixed(6)})`);
-        excludePoints.push(`point(${cLng} ${(cLat - deltaLat).toFixed(6)})`);
-        excludePoints.push(`point(${(cLng + deltaLng).toFixed(6)} ${cLat})`);
-        excludePoints.push(`point(${(cLng - deltaLng).toFixed(6)} ${cLat})`);
-      }
+    for (const h of avoidHazards.slice(0, 3)) {
+      excludePoints.push(...buildHazardExcludePoints(h));
     }
 
     if (excludePoints.length > 0) {
@@ -141,41 +262,46 @@ export async function fetchMapboxDirectionsRoute(userLocation, shelterLocation, 
     let res = await fetch(url);
     let data = await res.json();
 
-    // Check if initial route cuts inside any active hazard circle radius
-    if (data.code === 'Ok' && data.routes && data.routes.length > 0 && activeHazards.length > 0) {
+    // Check if initial route cuts inside any non-enclosing impassable hazard (circle, perimeter, or road_corridor)
+    if (data.code === 'Ok' && data.routes && data.routes.length > 0 && avoidHazards.length > 0) {
       const coords = data.routes[0].geometry.coordinates;
       let intersectedHazard = null;
 
-      for (const pt of coords) {
-        for (const h of activeHazards) {
-          const hLat = parseFloat(h.latitude);
-          const hLng = parseFloat(h.longitude);
-          const rad = parseFloat(h.radius_meters || 150);
-          const dist = getDistanceMeters(pt[1], pt[0], hLat, hLng);
-          if (dist <= rad + 15) { // 15m buffer zone
-            intersectedHazard = { lat: hLat, lng: hLng, rad };
+      for (let i = 0; i < coords.length - 1; i++) {
+        for (const h of avoidHazards) {
+          if (doesSegmentIntersectHazard(coords[i], coords[i + 1], h, 15)) {
+            intersectedHazard = h;
             break;
           }
         }
         if (intersectedHazard) break;
       }
 
-      // If initial route cuts inside hazard circle, calculate a tangent detour waypoint outside circle
+      // If initial route cuts inside impassable hazard, calculate a tangent detour waypoint outside its bounds
       if (intersectedHazard) {
+        const bbox = getHazardBoundingBox(intersectedHazard, 120);
+        const hLng = (bbox.minLng + bbox.maxLng) / 2;
+        const hLat = (bbox.minLat + bbox.maxLat) / 2;
         const midLat = (userLocation[1] + shelterLocation[1]) / 2;
         const midLng = (userLocation[0] + shelterLocation[0]) / 2;
-        let dx = midLng - intersectedHazard.lng;
-        let dy = midLat - intersectedHazard.lat;
+        let dx = midLng - hLng;
+        let dy = midLat - hLat;
         let len = Math.sqrt(dx * dx + dy * dy);
-        if (len < 0.0001) { dx = 1; dy = 1; len = Math.sqrt(2); }
+        if (len < 0.0001) {
+          // Perpendicular to user -> shelter vector
+          dx = -(shelterLocation[1] - userLocation[1]);
+          dy = shelterLocation[0] - userLocation[0];
+          len = Math.sqrt(dx * dx + dy * dy) || 1;
+        }
 
-        const safeDist = intersectedHazard.rad + 120; // 120m clearance outside circle
-        const deltaLat = (safeDist / 111320) * (dy / len);
-        const cosLat = Math.cos((intersectedHazard.lat * Math.PI) / 180);
-        const deltaLng = (safeDist / (111320 * (cosLat > 0 ? cosLat : 1))) * (dx / len);
-        const detourWaypoint = [intersectedHazard.lng + deltaLng, intersectedHazard.lat + deltaLat];
+        const halfLng = Math.max(0.001, (bbox.maxLng - bbox.minLng) / 2);
+        const halfLat = Math.max(0.001, (bbox.maxLat - bbox.minLat) / 2);
+        const detourWaypoint = [
+          hLng + (dx / len) * halfLng * 1.15,
+          hLat + (dy / len) * halfLat * 1.15,
+        ];
 
-        // Re-fetch Mapbox Directions API with detour waypoint outside circle
+        // Re-fetch Mapbox Directions API with detour waypoint outside hazard
         const detourUrl = buildUrl([userLocation, detourWaypoint, shelterLocation], 'driving', '');
         const detourRes = await fetch(detourUrl);
         const detourData = await detourRes.json();
@@ -188,7 +314,8 @@ export async function fetchMapboxDirectionsRoute(userLocation, shelterLocation, 
     if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
       const routeData = data.routes[0];
       const rawPath = routeData.geometry.coordinates;
-      const sanitizedPath = sanitizePathFromHazards(rawPath, activeHazards);
+      const sanitizedPath = sanitizePathFromHazards(rawPath, avoidHazards, mode, enclosingIds);
+      const warnings = getPathWarnings(sanitizedPath, activeHazards, mode, enclosingHazards);
 
       const allSteps = [];
       if (routeData.legs) {
@@ -203,6 +330,8 @@ export async function fetchMapboxDirectionsRoute(userLocation, shelterLocation, 
         path: sanitizedPath,
         distanceMeters: routeData.distance,
         durationSeconds: routeData.duration,
+        warnings,
+        isEgressRoute: enclosingHazards.length > 0,
         steps: allSteps.map(s => {
           let rawInst = s.maneuver?.instruction || 'Proceed Forward';
           let cleanInst = rawInst
@@ -269,108 +398,95 @@ export function findNearestNode(lat, lng, nodesList = null) {
   }
 }
 
+function computeSingleHazardCost(h, transportationMode) {
+  const mode = (transportationMode || 'pedestrian').toLowerCase();
+  const isBoat = mode === 'water_rescue' || mode === 'boat';
+  const isHighClearance =
+    mode === 'high_clearance_truck' || mode === '4_wheel' || mode === 'truck' || mode === '4x4';
+  const isStandardCar = mode === 'car' || mode === 'medical_ambulance';
+  const isTwoWheel = mode === '2_wheel' || mode === 'motorcycle' || mode === 'bike';
+  const isPedestrian = mode === 'pedestrian' || mode === 'foot';
+
+  if (isHazardImpassableForMode(h, mode)) {
+    // Egress Mode: resident already inside this hazard gets finite high escape cost (50x)
+    // to find the shortest real street exit, while all OTHER impassable hazards remain 99999.
+    return h.enclosesOrigin ? 50 : 99999;
+  }
+
+  // Non-impassable caution penalties
+  if (['landslide', 'road_block', 'debris', 'roadblock'].includes(h.hazard_type)) {
+    if (h.severity_level === 'medium') {
+      return isHighClearance ? 1.5 : 3.0;
+    }
+    return 1.5;
+  }
+
+  if (h.hazard_type === 'flood') {
+    if (h.is_fixed_flood_spot && !h.is_active) {
+      return isHighClearance || isBoat ? 1 : 1.2;
+    }
+    if (h.severity_level === 'high' && isBoat) {
+      return 1;
+    }
+    if (h.severity_level === 'medium' && isHighClearance) {
+      return 1.5;
+    }
+    if (h.severity_level === 'low') {
+      if (isHighClearance) return 1;
+      if (isStandardCar || isTwoWheel) return 1.4;
+      if (isPedestrian) return 2.0;
+      return 1.5;
+    }
+  }
+
+  return 1.5;
+}
+
 /**
- * Calculates a cost multiplier for a road segment (an array of coordinate pairs [lng, lat]) 
- * based on active hazard zones and the user's transportation mode.
- * Uses 2D bounding box pre-filtering to avoid heavy trigonometric calculations.
+ * Calculates a cost multiplier for a road segment (an array of coordinate pairs [lng, lat])
+ * based on active hazard zones (circle, road_corridor, perimeter) and the user's transportation mode.
+ * Uses 2D bounding box pre-filtering before exact polygon/polyline intersection.
  */
 function getHazardCostMultiplier(geometryCoords, hazardsWithBounds, transportationMode) {
-  if (!hazardsWithBounds || hazardsWithBounds.length === 0) return 1;
+  if (!hazardsWithBounds || hazardsWithBounds.length === 0 || !Array.isArray(geometryCoords) || geometryCoords.length === 0) {
+    return 1;
+  }
 
   let maxMultiplier = 1;
 
-  // Handle single-point geometry fallback
   if (geometryCoords.length < 2) {
     const coord = geometryCoords[0];
     if (!coord) return 1;
     for (const h of hazardsWithBounds) {
       if (coord[1] >= h.minLat && coord[1] <= h.maxLat && coord[0] >= h.minLng && coord[0] <= h.maxLng) {
-        if (getDistanceMeters(coord[1], coord[0], h.lat, h.lng) <= h.radius) {
-          return 99999; // Fallback instead of Infinity
+        if (isPointInHazard(coord, h, 0)) {
+          maxMultiplier = Math.max(maxMultiplier, computeSingleHazardCost(h, transportationMode));
+          if (maxMultiplier >= 99999) return 99999;
         }
       }
     }
-    return 1;
+    return maxMultiplier;
   }
 
   for (let i = 0; i < geometryCoords.length - 1; i++) {
     const start = geometryCoords[i];
     const end = geometryCoords[i + 1];
-    
-    const segmentDist = getDistanceMeters(start[1], start[0], end[1], end[0]);
-    const numSteps = Math.max(2, Math.ceil(segmentDist / 20)); // check every 20 meters
+    const segMinLat = Math.min(start[1], end[1]);
+    const segMaxLat = Math.max(start[1], end[1]);
+    const segMinLng = Math.min(start[0], end[0]);
+    const segMaxLng = Math.max(start[0], end[0]);
 
-    for (let step = 0; step <= numSteps; step++) {
-      const fraction = step / numSteps;
-      const edgeLng = start[0] + (end[0] - start[0]) * fraction;
-      const edgeLat = start[1] + (end[1] - start[1]) * fraction;
+    for (const h of hazardsWithBounds) {
+      const bboxOverlaps =
+        segMaxLat >= h.minLat &&
+        segMinLat <= h.maxLat &&
+        segMaxLng >= h.minLng &&
+        segMinLng <= h.maxLng;
 
-      for (const h of hazardsWithBounds) {
-        if (
-          edgeLat >= h.minLat &&
-          edgeLat <= h.maxLat &&
-          edgeLng >= h.minLng &&
-          edgeLng <= h.maxLng
-        ) {
-          const dist = getDistanceMeters(edgeLat, edgeLng, h.lat, h.lng);
-          if (dist <= h.radius) {
-            // Absolute blocks: Non-flood hazards
-            if (['earthquake', 'siege', 'chemical_spill'].includes(h.hazard_type)) {
-              return 99999;
-            }
-            
-            // Phase 4: Susceptibility Zones vs Active Hazards Matrix
-            if (h.hazard_type === 'flood') {
-              const mode = (transportationMode || 'pedestrian').toLowerCase();
-              const isBoat = mode === 'water_rescue' || mode === 'boat';
-              const isHighClearance = mode === 'high_clearance_truck' || mode === '4_wheel' || mode === 'truck' || mode === '4x4';
-              const isStandardCar = mode === 'car' || mode === 'medical_ambulance';
-              const isTwoWheel = mode === '2_wheel' || mode === 'motorcycle' || mode === 'bike';
-              const isPedestrian = mode === 'pedestrian' || mode === 'foot';
-              
-              // Passive Flood Susceptibility / Prone Areas (Not an active emergency)
-              if (h.is_fixed_flood_spot && !h.is_active) {
-                if (isHighClearance || isBoat) {
-                  return 1; // Heavy trucks/4-wheel/boats ignore passive prone areas
-                }
-                // Civilians and standard vehicles get a slight 20% penalty to naturally avoid it if possible
-                maxMultiplier = Math.max(maxMultiplier, 1.2);
-                continue;
-              }
-
-              // Active Emergency Flood Hazards
-              if (h.severity_level === 'high') {
-                if (isBoat) {
-                  return 1; // Boats can travel smoothly on high floods!
-                }
-                return 99999; // Standard ambulances and overland vehicles are completely blocked
-              }
-
-              if (h.severity_level === 'medium') {
-                if (isBoat) return 99999; // Water too shallow for boats
-                if (isHighClearance) {
-                  maxMultiplier = Math.max(maxMultiplier, 1.5); // 4-wheel & high-clearance wade through slowly
-                  continue;
-                }
-                return 99999; // Pedestrians and 2-wheel vehicles blocked
-              }
-
-              if (h.severity_level === 'low') {
-                if (isBoat) return 99999; // Water too shallow for boats
-                if (isHighClearance) return 1; // 4-wheel ignores low floods completely
-                if (isStandardCar || isTwoWheel) {
-                  maxMultiplier = Math.max(maxMultiplier, 1.4);
-                  continue;
-                }
-                if (isPedestrian) {
-                  maxMultiplier = Math.max(maxMultiplier, 2.0); // Pedestrians wade with significant penalty
-                  continue;
-                }
-                maxMultiplier = Math.max(maxMultiplier, 1.5);
-              }
-            }
-          }
-        }
+      if (bboxOverlaps && doesSegmentIntersectHazard(start, end, h, 0)) {
+        const mult = computeSingleHazardCost(h, transportationMode);
+        maxMultiplier = Math.max(maxMultiplier, mult);
+        if (maxMultiplier >= 99999) return 99999;
       }
     }
   }
@@ -618,7 +734,7 @@ export function calculateOfflineRoute(userLocation, shelterLocation, preloadedDa
         if (database) {
           try {
             hazards = database.getAllSync(
-              'SELECT lat AS latitude, lng AS longitude, radius AS radius_meters, hazard_type, severity_level, 1 AS is_active FROM hazards'
+              'SELECT id, name, lat AS latitude, lng AS longitude, radius AS radius_meters, geometry_type, corridor_coordinates, hazard_type, severity_level, 1 AS is_active FROM hazards'
             );
           } catch (_) {
             hazards = [];
@@ -641,32 +757,47 @@ export function calculateOfflineRoute(userLocation, shelterLocation, preloadedDa
       };
     }
 
-    // Pre-calculate hazard bounds for fast 2D collision checks (preserving hazard_type & severity_level!)
+    // Pre-calculate shape-aware hazard bounds for fast 2D collision checks (circle, road_corridor, perimeter)
     const hazardsWithBounds = (hazards || [])
       .filter(h => h && h.latitude != null && h.longitude != null && (h.is_active !== false && h.is_active !== 0 || h.is_fixed_flood_spot))
       .map(h => {
         const rad = parseFloat(h.radius_meters ?? h.radius ?? 100);
         const hLat = parseFloat(h.latitude ?? h.lat ?? 0);
         const hLng = parseFloat(h.longitude ?? h.lng ?? 0);
-
-        const deltaLat = rad / 111320;
-        const cosLat = Math.cos(hLat * Math.PI / 180);
-        const deltaLng = rad / (111320 * (cosLat > 0 ? cosLat : 1));
-
-        return {
+        const _parsedCoords = parseHazardCoordinates(h);
+        const prepared = {
+          id: h.id,
+          name: h.name || 'Hazard Zone',
           lat: hLat,
           lng: hLng,
+          latitude: hLat,
+          longitude: hLng,
           radius: rad,
+          radius_meters: rad,
+          geometry_type: h.geometry_type || 'circle',
+          corridor_coordinates: h.corridor_coordinates || null,
+          _parsedCoords,
           hazard_type: (h.hazard_type || 'flood').toLowerCase(),
           severity_level: (h.severity_level || 'medium').toLowerCase(),
           is_fixed_flood_spot: Boolean(h.is_fixed_flood_spot),
           is_active: h.is_active === undefined ? true : Boolean(h.is_active),
-          minLat: hLat - deltaLat,
-          maxLat: hLat + deltaLat,
-          minLng: hLng - deltaLng,
-          maxLng: hLng + deltaLng
+        };
+        const bbox = getHazardBoundingBox(prepared, 5);
+        const enclosesOrigin =
+          isHazardImpassableForMode(prepared, transportationMode) &&
+          isPointInHazard(userLocation, prepared, 0);
+
+        return {
+          ...prepared,
+          enclosesOrigin,
+          minLat: bbox.minLat,
+          maxLat: bbox.maxLat,
+          minLng: bbox.minLng,
+          maxLng: bbox.maxLng,
         };
       });
+
+    const enclosingHazards = hazardsWithBounds.filter((h) => h.enclosesOrigin);
 
     // A* Pathfinder Data Structures
     const openSet = [startNode.id];
@@ -698,7 +829,7 @@ export function calculateOfflineRoute(userLocation, shelterLocation, preloadedDa
       // If we reached the destination node, reconstruct the path
       if (currentId === endNode.id) {
         const path = reconstructPath(cameFrom, currentId, userLocation, shelterLocation, hazards);
-        const warnings = getPathWarnings(path, hazards, transportationMode);
+        const warnings = getPathWarnings(path, hazardsWithBounds, transportationMode, enclosingHazards);
         let totalMeters = 0;
         for (let i = 0; i < path.length - 1; i++) {
           totalMeters += getDistanceMeters(path[i][1], path[i][0], path[i + 1][1], path[i + 1][0]);
@@ -708,6 +839,7 @@ export function calculateOfflineRoute(userLocation, shelterLocation, preloadedDa
           path,
           distanceMeters: Math.round(totalMeters),
           warnings,
+          isEgressRoute: enclosingHazards.length > 0,
           steps: [
             {
               instruction: 'Follow highlighted offline A* road corridor to shelter',
@@ -847,49 +979,57 @@ function reconstructPath(cameFrom, currentId, userLocation, shelterLocation, haz
 }
 
 /**
- * Calculates context-specific path warnings if the route crosses warning-level hazards.
+ * Calculates context-specific path warnings if the route crosses warning-level hazards
+ * or exits an enclosing impassable hazard (Egress Mode).
  */
-function getPathWarnings(pathCoords, hazards, transportationMode) {
-  if (!hazards || hazards.length === 0 || pathCoords.length === 0) return [];
-
+function getPathWarnings(pathCoords, hazards, transportationMode, enclosingHazards = []) {
   const warnings = new Set();
-  
-  const hazardsWithBounds = hazards.map(h => {
-    const rad = parseFloat(h.radius_meters ?? 50);
-    const hLat = parseFloat(h.latitude ?? 0);
-    const hLng = parseFloat(h.longitude ?? 0);
-    const deltaLat = rad / 111320;
-    const cosLat = Math.cos(hLat * Math.PI / 180);
-    const deltaLng = rad / (111320 * (cosLat > 0 ? cosLat : 1));
-    return {
-      name: h.name || 'Hazard Zone',
-      hazard_type: h.hazard_type,
-      severity_level: h.severity_level,
-      lat: hLat,
-      lng: hLng,
-      radius: rad,
-      minLat: hLat - deltaLat,
-      maxLat: hLat + deltaLat,
-      minLng: hLng - deltaLng,
-      maxLng: hLng + deltaLng
-    };
-  });
 
-  for (const coord of pathCoords) {
-    const lng = coord[0];
-    const lat = coord[1];
+  for (const eh of enclosingHazards || []) {
+    const geomLabel =
+      eh.geometry_type === 'perimeter'
+        ? 'perimeter'
+        : eh.geometry_type === 'road_corridor'
+        ? 'corridor'
+        : 'zone';
+    const typeLabel = (eh.hazard_type || 'hazard').replace(/_/g, ' ');
+    warnings.add(
+      `Exiting active ${typeLabel} ${geomLabel} "${eh.name || 'Hazard Zone'}" — proceed with extreme caution or trigger SOS if unable to move.`
+    );
+  }
 
-    for (const h of hazardsWithBounds) {
-      if (lat >= h.minLat && lat <= h.maxLat && lng >= h.minLng && lng <= h.maxLng) {
-        const dist = getDistanceMeters(lat, lng, h.lat, h.lng);
-        if (dist <= h.radius) {
-          if (h.hazard_type === 'flood') {
-            if (h.severity_level === 'medium') {
-              warnings.add(`Route passes through a medium flood zone at "${h.name}". Proceed with caution.`);
-            } else if (h.severity_level === 'low') {
-              warnings.add(`Route passes through a low flood zone at "${h.name}". Watch for minor flooding.`);
-            }
+  if (!hazards || hazards.length === 0 || !pathCoords || pathCoords.length === 0) {
+    return Array.from(warnings);
+  }
+
+  const enclosingIds = new Set((enclosingHazards || []).map((h) => h.id));
+
+  for (let i = 0; i < pathCoords.length; i++) {
+    const pt = pathCoords[i];
+    const nextPt = i < pathCoords.length - 1 ? pathCoords[i + 1] : null;
+
+    for (const h of hazards) {
+      if (!h || enclosingIds.has(h.id)) continue;
+      const intersects = nextPt
+        ? doesSegmentIntersectHazard(pt, nextPt, h, 0)
+        : isPointInHazard(pt, h, 0);
+
+      if (intersects) {
+        const hType = (h.hazard_type || 'flood').toLowerCase();
+        const sev = (h.severity_level || 'medium').toLowerCase();
+        const name = h.name || 'Hazard Zone';
+        if (h.geometry_type === 'perimeter') {
+          warnings.add(
+            `Route crosses active ${hType.replace(/_/g, ' ')} perimeter "${name}" — not recommended; proceed with caution.`
+          );
+        } else if (hType === 'flood') {
+          if (sev === 'medium') {
+            warnings.add(`Route passes through a medium flood zone at "${name}". Proceed with caution.`);
+          } else if (sev === 'low') {
+            warnings.add(`Route passes through a low flood zone at "${name}". Watch for minor flooding.`);
           }
+        } else if (['landslide', 'road_block', 'debris'].includes(hType)) {
+          warnings.add(`Route crosses ${sev} ${hType.replace(/_/g, ' ')} hazard at "${name}" — not recommended; proceed with caution.`);
         }
       }
     }

@@ -103,4 +103,97 @@ assert.strictEqual(offlineRoute.tacticalTelemetry.strategy, 'offline_astar');
 
 console.log('✅ 5. Offline A* road-graph fallback verified (avoids L-shape straight cuts).');
 
+// 6. Test road_block, landslide, and building_fire classification + Victim-in-Perimeter Final Approach
+console.log('🔥 6. Testing building_fire/road_block classification & Victim-in-Perimeter Final Approach...');
+const perimeterHazards = [
+  {
+    id: 701,
+    name: 'San Jose Fire Perimeter',
+    hazard_type: 'building_fire',
+    severity_level: 'low',
+    latitude: 6.915,
+    longitude: 122.065,
+    radius_meters: 150,
+    geometry_type: 'perimeter',
+    corridor_coordinates: [
+      [122.064, 6.914],
+      [122.066, 6.914],
+      [122.066, 6.916],
+      [122.064, 6.916],
+      [122.064, 6.914],
+    ],
+  },
+  {
+    id: 702,
+    name: 'Blocked Highway Landslide',
+    hazard_type: 'road_block',
+    severity_level: 'high',
+    latitude: 6.918,
+    longitude: 122.070,
+    radius_meters: 100,
+    geometry_type: 'perimeter',
+    corridor_coordinates: [
+      [122.069, 6.917],
+      [122.071, 6.917],
+      [122.071, 6.919],
+      [122.069, 6.919],
+      [122.069, 6.917],
+    ],
+  },
+];
+
+const truckPerimeterEval = evaluateHazardsForRescuer(perimeterHazards, truckProfile, []);
+assert.strictEqual(
+  truckPerimeterEval.criticalObstacles.length,
+  2,
+  'building_fire (any severity) and high road_block must be critical obstacles for rescue trucks'
+);
+
+const origFetch = globalThis.fetch;
+const rescueUrls = [];
+globalThis.fetch = async (url) => {
+  rescueUrls.push(String(url));
+  return {
+    ok: true,
+    json: async () => ({
+      code: 'Ok',
+      routes: [
+        {
+          distance: 900,
+          duration: 110,
+          geometry: {
+            coordinates: [
+              [122.075, 6.921],
+              [122.072, 6.915],
+              [122.065, 6.915], // victim inside San Jose Fire Perimeter
+            ],
+          },
+          legs: [{ steps: [{ distance: 900, duration: 110, name: 'Approach Rd', maneuver: { instruction: 'Proceed forward', type: 'depart' } }] }],
+        },
+      ],
+    }),
+  };
+};
+
+try {
+  const approachRoute = await fetchTacticalRescueRoute(
+    [122.075, 6.921],
+    [122.065, 6.915], // victim pinned INSIDE San Jose Fire Perimeter (id 701)
+    'pk.test_token',
+    truckProfile,
+    perimeterHazards
+  );
+  assert.ok(approachRoute && approachRoute.coordinates.length >= 2);
+  const rescueExcludeQuery = new URL(rescueUrls[0]).searchParams.get('exclude') || '';
+  assert.ok(rescueExcludeQuery.includes('122.07'), 'Non-target obstacle (702) must be excluded');
+  assert.ok(!rescueExcludeQuery.includes('122.065'), 'Victim-enclosing perimeter (701) must be exempt for final approach');
+  assert.ok(
+    approachRoute.tacticalTelemetry.statusText.toUpperCase().includes('APPROACHING'),
+    `Expected approaching warning in statusText, got: ${approachRoute.tacticalTelemetry.statusText}`
+  );
+} finally {
+  globalThis.fetch = origFetch;
+}
+console.log('✅ 6. Rescue building_fire/road_block classification & Victim-in-Perimeter Final Approach verified.');
+
 console.log('\n🎉 ALL TACTICAL RESCUE ROUTER & ROADBLOCK ENGINE TESTS PASSED!');

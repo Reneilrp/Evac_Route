@@ -8,6 +8,12 @@
  */
 
 import { calculateOfflineRoute } from './astarRouter.js';
+import {
+  parseHazardCoordinates,
+  getHazardBoundingBox,
+  isPointInHazard,
+  doesSegmentIntersectHazard,
+} from './zamboangaGeo.js';
 
 async function fetchJsonWithTimeout(url, timeoutMs = 8000) {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -101,37 +107,38 @@ export function evaluateHazardsForRescuer(hazards, capability, customRoadblocks 
   const passableFloods = [];
 
   for (const h of activeList) {
-    const isCriticalSeverity = (h.severity_level || '').toLowerCase() === 'critical';
+    const hType = (h.hazard_type || '').toLowerCase();
+    const sev = (h.severity_level || '').toLowerCase();
+    const isCriticalSeverity = sev === 'critical';
+    const isFireBlockade = ['building_fire', 'fire'].includes(hType);
     const isSevereBlockade =
-      ['debris', 'structural_collapse', 'roadblock', 'wall_collapse', 'siege', 'chemical'].includes(h.hazard_type) &&
-      (h.severity_level === 'high' || isCriticalSeverity);
+      isFireBlockade ||
+      (['debris', 'structural_collapse', 'roadblock', 'road_block', 'landslide', 'wall_collapse', 'siege', 'chemical', 'chemical_spill'].includes(hType) &&
+        (sev === 'high' || isCriticalSeverity));
 
     if (capability.isWaterCraft) {
       // Marine boats: ALL flood zones are navigable water corridors
-      if (h.hazard_type === 'flood') {
+      if (hType === 'flood') {
         passableFloods.push(h);
       } else if (isCriticalSeverity || isSevereBlockade) {
         criticalObstacles.push(h);
       }
     } else if (capability.isHighClearanceTruck) {
       // 4x4 High-Clearance trucks: Low and Medium floods are passable
-      if (
-        h.hazard_type === 'flood' &&
-        ['low', 'medium'].includes((h.severity_level || '').toLowerCase())
-      ) {
+      if (hType === 'flood' && ['low', 'medium'].includes(sev)) {
         passableFloods.push(h);
       } else if (
         isCriticalSeverity ||
         isSevereBlockade ||
-        (h.hazard_type === 'flood' && h.severity_level === 'high')
+        (hType === 'flood' && sev === 'high')
       ) {
         criticalObstacles.push(h);
       }
     } else {
       // Ambulance / standard emergency vehicle: Only low flood passable; high/critical must detour
-      if (h.hazard_type === 'flood' && (h.severity_level || '').toLowerCase() === 'low') {
+      if (hType === 'flood' && sev === 'low') {
         passableFloods.push(h);
-      } else if (isCriticalSeverity || isSevereBlockade || h.hazard_type === 'flood') {
+      } else if (isCriticalSeverity || isSevereBlockade || hType === 'flood') {
         criticalObstacles.push(h);
       }
     }
@@ -171,24 +178,54 @@ export async function fetchTacticalRescueRoute(
 
   const { criticalObstacles, passableFloods } = evaluateHazardsForRescuer(hazards, capability, customRoadblocks);
 
-  // If critical obstacles exist, build Mapbox exclude points so the router forces a tactical detour
+  // Victim-in-Perimeter Final Approach Exemption:
+  // If the victim destination pin is already inside a critical hazard, exempt ONLY that hazard
+  // from exclude/detour so the rescue unit can reach them while still avoiding all other obstacles.
+  const targetEnclosingObstacles = criticalObstacles.filter((h) => isPointInHazard(endCoord, h, 0));
+  const targetEnclosingIds = new Set(targetEnclosingObstacles.map((h) => h.id));
+  const enRouteObstacles = criticalObstacles.filter((h) => !targetEnclosingIds.has(h.id));
+
+  // If non-target critical obstacles exist, build shape-aware Mapbox exclude points
   let excludeParam = '';
-  if (criticalObstacles.length > 0) {
+  if (enRouteObstacles.length > 0) {
     const excludePoints = [];
-    for (const h of criticalObstacles.slice(0, 5)) {
-      const cLng = parseFloat(h.longitude);
-      const cLat = parseFloat(h.latitude);
-      const radMeters = parseFloat(h.radius_meters || 50);
+    for (const h of enRouteObstacles.slice(0, 5)) {
+      const parsed = parseHazardCoordinates(h);
+      if (h.geometry_type === 'perimeter' && Array.isArray(parsed) && parsed.length >= 4) {
+        const verts = parsed.slice(0, parsed.length - 1);
+        let cx = 0;
+        let cy = 0;
+        for (const [vx, vy] of verts) {
+          cx += vx;
+          cy += vy;
+        }
+        cx /= verts.length;
+        cy /= verts.length;
+        excludePoints.push(`point(${cx.toFixed(6)} ${cy.toFixed(6)})`);
+        const step = Math.max(1, Math.floor(verts.length / 4));
+        for (let i = 0; i < verts.length && i < step * 4; i += step) {
+          excludePoints.push(`point(${verts[i][0].toFixed(6)} ${verts[i][1].toFixed(6)})`);
+        }
+      } else if (h.geometry_type === 'road_corridor' && Array.isArray(parsed) && parsed.length >= 2) {
+        const mid = parsed[Math.floor(parsed.length / 2)];
+        excludePoints.push(`point(${parsed[0][0].toFixed(6)} ${parsed[0][1].toFixed(6)})`);
+        excludePoints.push(`point(${mid[0].toFixed(6)} ${mid[1].toFixed(6)})`);
+        excludePoints.push(`point(${parsed[parsed.length - 1][0].toFixed(6)} ${parsed[parsed.length - 1][1].toFixed(6)})`);
+      } else {
+        const cLng = parseFloat(h.longitude);
+        const cLat = parseFloat(h.latitude);
+        const radMeters = parseFloat(h.radius_meters || 50);
 
-      const deltaLat = radMeters / 111320;
-      const cosLat = Math.cos((cLat * Math.PI) / 180);
-      const deltaLng = radMeters / (111320 * (cosLat > 0 ? cosLat : 1));
+        const deltaLat = radMeters / 111320;
+        const cosLat = Math.cos((cLat * Math.PI) / 180);
+        const deltaLng = radMeters / (111320 * (cosLat > 0 ? cosLat : 1));
 
-      excludePoints.push(`point(${cLng.toFixed(6)} ${cLat.toFixed(6)})`);
-      excludePoints.push(`point(${cLng.toFixed(6)} ${(cLat + deltaLat).toFixed(6)})`);
-      excludePoints.push(`point(${cLng.toFixed(6)} ${(cLat - deltaLat).toFixed(6)})`);
-      excludePoints.push(`point(${(cLng + deltaLng).toFixed(6)} ${cLat.toFixed(6)})`);
-      excludePoints.push(`point(${(cLng - deltaLng).toFixed(6)} ${cLat.toFixed(6)})`);
+        excludePoints.push(`point(${cLng.toFixed(6)} ${cLat.toFixed(6)})`);
+        excludePoints.push(`point(${cLng.toFixed(6)} ${(cLat + deltaLat).toFixed(6)})`);
+        excludePoints.push(`point(${cLng.toFixed(6)} ${(cLat - deltaLat).toFixed(6)})`);
+        excludePoints.push(`point(${(cLng + deltaLng).toFixed(6)} ${cLat.toFixed(6)})`);
+        excludePoints.push(`point(${(cLng - deltaLng).toFixed(6)} ${cLat.toFixed(6)})`);
+      }
     }
     if (excludePoints.length > 0) {
       excludeParam = `&exclude=${encodeURIComponent(excludePoints.slice(0, 15).join(','))}`;
@@ -202,8 +239,8 @@ export async function fetchTacticalRescueRoute(
       let data = await fetchJsonWithTimeout(url);
 
       // If strict multi-exclusion fails to find any route, retry with center-only exclusions
-      if ((!data.routes || data.routes.length === 0) && excludeParam && criticalObstacles.length > 0) {
-        const centerOnly = criticalObstacles.slice(0, 3).map(h => `point(${parseFloat(h.longitude).toFixed(6)} ${parseFloat(h.latitude).toFixed(6)})`).join(',');
+      if ((!data.routes || data.routes.length === 0) && excludeParam && enRouteObstacles.length > 0) {
+        const centerOnly = enRouteObstacles.slice(0, 3).map(h => `point(${parseFloat(h.longitude).toFixed(6)} ${parseFloat(h.latitude).toFixed(6)})`).join(',');
         url = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&exclude=${encodeURIComponent(centerOnly)}&access_token=${token}`;
         data = await fetchJsonWithTimeout(url);
       }
@@ -215,14 +252,13 @@ export async function fetchTacticalRescueRoute(
         if (cleanData.code === 'Ok' && cleanData.routes && cleanData.routes.length > 0) {
           data = cleanData;
 
-          // Check if clean route intersects any critical roadblock, and attempt a tangent detour waypoint
-          if (criticalObstacles.length > 0) {
+          // Check if clean route intersects any non-target critical obstacle, and attempt a tangent detour waypoint
+          if (enRouteObstacles.length > 0) {
             const rawCoords = data.routes[0].geometry.coordinates;
             let hitObstacle = null;
-            for (const pt of rawCoords) {
-              for (const obs of criticalObstacles) {
-                const dist = getHaversineDistanceMeters(pt[1], pt[0], parseFloat(obs.latitude), parseFloat(obs.longitude));
-                if (dist <= parseFloat(obs.radius_meters || 50) + 15) {
+            for (let i = 0; i < rawCoords.length - 1; i++) {
+              for (const obs of enRouteObstacles) {
+                if (doesSegmentIntersectHazard(rawCoords[i], rawCoords[i + 1], obs, 15)) {
                   hitObstacle = obs;
                   break;
                 }
@@ -231,8 +267,9 @@ export async function fetchTacticalRescueRoute(
             }
 
             if (hitObstacle) {
-              const obsLat = parseFloat(hitObstacle.latitude);
-              const obsLng = parseFloat(hitObstacle.longitude);
+              const bbox = getHazardBoundingBox(hitObstacle, 90);
+              const obsLng = (bbox.minLng + bbox.maxLng) / 2;
+              const obsLat = (bbox.minLat + bbox.maxLat) / 2;
               const midLat = (startCoord[1] + endCoord[1]) / 2;
               const midLng = (startCoord[0] + endCoord[0]) / 2;
               let dx = midLng - obsLng;
@@ -240,11 +277,12 @@ export async function fetchTacticalRescueRoute(
               let len = Math.sqrt(dx * dx + dy * dy);
               if (len < 0.0001) { dx = 1; dy = 1; len = Math.sqrt(2); }
 
-              const safeOffset = (parseFloat(hitObstacle.radius_meters || 50) + 90);
-              const dLat = (safeOffset / 111320) * (dy / len);
-              const cosLat = Math.cos((obsLat * Math.PI) / 180);
-              const dLng = (safeOffset / (111320 * (cosLat > 0 ? cosLat : 1))) * (dx / len);
-              const detourPoint = [obsLng + dLng, obsLat + dLat];
+              const halfLng = Math.max(0.0008, (bbox.maxLng - bbox.minLng) / 2);
+              const halfLat = Math.max(0.0008, (bbox.maxLat - bbox.minLat) / 2);
+              const detourPoint = [
+                obsLng + (dx / len) * halfLng * 1.15,
+                obsLat + (dy / len) * halfLat * 1.15,
+              ];
 
               const detourUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${detourPoint[0].toFixed(6)},${detourPoint[1].toFixed(6)};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&access_token=${token}`;
               const detourData = await fetchJsonWithTimeout(detourUrl);
@@ -274,17 +312,11 @@ export async function fetchTacticalRescueRoute(
 
         const coordinates = route.geometry.coordinates;
 
-        // Check if route traverses any passable flood zones
+        // Check if route traverses any passable flood zones (shape-aware across circle/corridor/perimeter)
         const penetratedFloods = [];
-        for (const pt of coordinates) {
+        for (let i = 0; i < coordinates.length - 1; i++) {
           for (const f of passableFloods) {
-            const fDist = getHaversineDistanceMeters(
-              pt[1],
-              pt[0],
-              parseFloat(f.latitude),
-              parseFloat(f.longitude)
-            );
-            if (fDist <= parseFloat(f.radius_meters || 150) + 15) {
+            if (doesSegmentIntersectHazard(coordinates[i], coordinates[i + 1], f, 15)) {
               if (!penetratedFloods.some((pf) => pf.id === f.id)) {
                 penetratedFloods.push(f);
               }
@@ -294,12 +326,18 @@ export async function fetchTacticalRescueRoute(
 
         const isWaterCorridor = capability.isWaterCraft;
         const isWadingRoute = !capability.isWaterCraft && penetratedFloods.length > 0;
-        const isDetourActive = criticalObstacles.length > 0 && excludeParam !== '';
+        const isTargetInsideImpassable = targetEnclosingObstacles.length > 0;
+        const isDetourActive = enRouteObstacles.length > 0 && excludeParam !== '';
 
         let tacticalStatusText = 'OPTIMAL TRANSIT • Direct clear corridor';
         let tacticalBadgeType = 'normal'; // 'normal' | 'wading' | 'water' | 'detour'
 
-        if (isWaterCorridor) {
+        if (isTargetInsideImpassable) {
+          tacticalStatusText = `APPROACHING IMPASSABLE PERIMETER • Victim inside "${
+            targetEnclosingObstacles[0]?.name || 'Critical Hazard'
+          }"`;
+          tacticalBadgeType = 'detour';
+        } else if (isWaterCorridor) {
           tacticalStatusText = 'WATER ROUTE ACTIVE • Navigating flood basin / waterway directly';
           tacticalBadgeType = 'water';
         } else if (isWadingRoute) {
@@ -309,7 +347,7 @@ export async function fetchTacticalRescueRoute(
           tacticalBadgeType = 'wading';
         } else if (isDetourActive) {
           tacticalStatusText = `CRITICAL DETOUR • Bypassing impassable barrier (${
-            criticalObstacles[0]?.name || 'Critical Hazard'
+            enRouteObstacles[0]?.name || 'Critical Hazard'
           })`;
           tacticalBadgeType = 'detour';
         }
@@ -328,7 +366,8 @@ export async function fetchTacticalRescueRoute(
             badgeType: tacticalBadgeType,
             statusText: tacticalStatusText,
             penetratedFloods,
-            detouredCriticalCount: criticalObstacles.length,
+            detouredCriticalCount: enRouteObstacles.length,
+            isFinalApproachIntoHazard: isTargetInsideImpassable,
             unitLabel: capability.label,
           },
         };
