@@ -1879,6 +1879,7 @@ export default function RescueMap({ navigation, route }) {
         setMapStyleMode={setMapStyleMode}
         safeVibrate={safeVibrate}
         insets={insets}
+        bottomDockHeight={bottomDockHeight}
         activeMission={activeMission}
         isDarkMode={isDarkMode}
         colors={colors}

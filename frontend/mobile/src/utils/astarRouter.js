@@ -1,3 +1,5 @@
+import { getZamboangaBaselineRoadGraph } from './zamboangaRoadGraph.js';
+
 // Robust Haversine distance calculator in meters
 export function getDistanceMeters(lat1, lon1, lat2, lon2) {
   const R = 6371e3;
@@ -596,51 +598,75 @@ export function calculateOfflineRoute(userLocation, shelterLocation, preloadedDa
     let endNode = null;
     let hazards = [];
 
-    if (preloadedData) {
+    if (preloadedData && preloadedData.nodesMap && Object.keys(preloadedData.nodesMap).length >= 20) {
       nodesMap = preloadedData.nodesMap;
       edgesBySource = preloadedData.edgesBySource;
       hazards = preloadedData.hazards || [];
-      
+
       const nodesList = Object.values(nodesMap);
       startNode = findNearestNode(userLat, userLng, nodesList);
       endNode = findNearestNode(shelterLat, shelterLng, nodesList);
     } else {
-      const database = getDb();
-      if (!database) return { status: 'error', path: [userLocation, shelterLocation] };
-      startNode = findNearestNode(userLat, userLng);
-      endNode = findNearestNode(shelterLat, shelterLng);
-      hazards = database.getAllSync('SELECT lat AS latitude, lng AS longitude, radius AS radius_meters FROM hazards');
+      // Automatically use the city-wide 55-node Zamboanga arterial graph whenever SQLite
+      // only holds the legacy 9-node demo seed or is unavailable.
+      const baseline = getZamboangaBaselineRoadGraph();
+      nodesMap = baseline.nodesMap;
+      edgesBySource = baseline.edgesBySource;
+      hazards = preloadedData?.hazards || [];
+      if (!hazards.length) {
+        const database = getDb();
+        if (database) {
+          try {
+            hazards = database.getAllSync(
+              'SELECT lat AS latitude, lng AS longitude, radius AS radius_meters, hazard_type, severity_level, 1 AS is_active FROM hazards'
+            );
+          } catch (_) {
+            hazards = [];
+          }
+        }
+      }
+      const nodesList = Object.values(nodesMap);
+      startNode = findNearestNode(userLat, userLng, nodesList);
+      endNode = findNearestNode(shelterLat, shelterLng, nodesList);
     }
 
     if (!startNode || !endNode) {
-      console.warn('Could not map GPS points to offline road network nodes. Returning direct route fallback.');
-      return { 
-        status: 'success', 
-        path: [userLocation, shelterLocation],
+      console.warn('Could not map GPS points to offline road network nodes. Returning hazard-sanitized direct route.');
+      const fallbackPath = sanitizePathFromHazards([userLocation, shelterLocation], hazards);
+      return {
+        status: 'success',
+        path: fallbackPath,
+        distanceMeters: getDistanceMeters(userLat, userLng, shelterLat, shelterLng),
         warnings: ['Direct route trajectory (Road graph sync pending)']
       };
     }
 
-    // Pre-calculate hazard bounds for fast 2D collision checks
-    const hazardsWithBounds = hazards.map(h => {
-      const rad = parseFloat(h.radius_meters ?? 0);
-      const hLat = parseFloat(h.latitude ?? 0);
-      const hLng = parseFloat(h.longitude ?? 0);
-      
-      const deltaLat = rad / 111320;
-      const cosLat = Math.cos(hLat * Math.PI / 180);
-      const deltaLng = rad / (111320 * (cosLat > 0 ? cosLat : 1));
-      
-      return {
-        lat: hLat,
-        lng: hLng,
-        radius: rad,
-        minLat: hLat - deltaLat,
-        maxLat: hLat + deltaLat,
-        minLng: hLng - deltaLng,
-        maxLng: hLng + deltaLng
-      };
-    });
+    // Pre-calculate hazard bounds for fast 2D collision checks (preserving hazard_type & severity_level!)
+    const hazardsWithBounds = (hazards || [])
+      .filter(h => h && h.latitude != null && h.longitude != null && (h.is_active !== false && h.is_active !== 0 || h.is_fixed_flood_spot))
+      .map(h => {
+        const rad = parseFloat(h.radius_meters ?? h.radius ?? 100);
+        const hLat = parseFloat(h.latitude ?? h.lat ?? 0);
+        const hLng = parseFloat(h.longitude ?? h.lng ?? 0);
+
+        const deltaLat = rad / 111320;
+        const cosLat = Math.cos(hLat * Math.PI / 180);
+        const deltaLng = rad / (111320 * (cosLat > 0 ? cosLat : 1));
+
+        return {
+          lat: hLat,
+          lng: hLng,
+          radius: rad,
+          hazard_type: (h.hazard_type || 'flood').toLowerCase(),
+          severity_level: (h.severity_level || 'medium').toLowerCase(),
+          is_fixed_flood_spot: Boolean(h.is_fixed_flood_spot),
+          is_active: h.is_active === undefined ? true : Boolean(h.is_active),
+          minLat: hLat - deltaLat,
+          maxLat: hLat + deltaLat,
+          minLng: hLng - deltaLng,
+          maxLng: hLng + deltaLng
+        };
+      });
 
     // A* Pathfinder Data Structures
     const openSet = [startNode.id];
@@ -671,9 +697,28 @@ export function calculateOfflineRoute(userLocation, shelterLocation, preloadedDa
 
       // If we reached the destination node, reconstruct the path
       if (currentId === endNode.id) {
-        const path = reconstructPath(cameFrom, currentId, userLocation, shelterLocation);
+        const path = reconstructPath(cameFrom, currentId, userLocation, shelterLocation, hazards);
         const warnings = getPathWarnings(path, hazards, transportationMode);
-        return { status: 'success', path, warnings };
+        let totalMeters = 0;
+        for (let i = 0; i < path.length - 1; i++) {
+          totalMeters += getDistanceMeters(path[i][1], path[i][0], path[i + 1][1], path[i + 1][0]);
+        }
+        return {
+          status: 'success',
+          path,
+          distanceMeters: Math.round(totalMeters),
+          warnings,
+          steps: [
+            {
+              instruction: 'Follow highlighted offline A* road corridor to shelter',
+              type: 'straight',
+              modifier: '',
+              distanceMeters: Math.round(totalMeters),
+              name: 'Offline Arterial Route',
+              location: path[0] || userLocation,
+            },
+          ],
+        };
       }
 
       // Query adjacent edges connecting to other nodes
@@ -760,7 +805,7 @@ export function calculateOfflineRoute(userLocation, shelterLocation, preloadedDa
 /**
  * Backtracks the A* parents map to compile the full sequence of coordinates.
  */
-function reconstructPath(cameFrom, currentId, userLocation, shelterLocation) {
+function reconstructPath(cameFrom, currentId, userLocation, shelterLocation, hazards = []) {
   let pathCoords = [];
   let curr = currentId;
 
@@ -771,14 +816,14 @@ function reconstructPath(cameFrom, currentId, userLocation, shelterLocation) {
     curr = step.fromNode;
   }
 
-  // If path is empty, return orthogonal street grid fallback (prevents diagonal cutting across buildings)
+  // If user and shelter snapped to the same local road junction, return a smooth hazard-sanitized connector
+  // (never draw a synthetic 90-degree L-shape cutting across terrain)
   if (pathCoords.length === 0) {
-    const dLat = Math.abs(shelterLocation[1] - userLocation[1]);
-    const dLng = Math.abs(shelterLocation[0] - userLocation[0]);
-    if (dLat > 0.0004 || dLng > 0.0004) {
-      return [userLocation, [shelterLocation[0], userLocation[1]], shelterLocation];
-    }
-    return [userLocation, shelterLocation];
+    const midPt = [
+      (userLocation[0] + shelterLocation[0]) / 2,
+      (userLocation[1] + shelterLocation[1]) / 2,
+    ];
+    return sanitizePathFromHazards([userLocation, midPt, shelterLocation], hazards);
   }
 
   // Prepend user actual GPS and append target shelter actual GPS to make the path start and end cleanly

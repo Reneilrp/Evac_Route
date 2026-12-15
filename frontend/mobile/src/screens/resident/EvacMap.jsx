@@ -1127,19 +1127,83 @@ export default function EvacMap({ navigation, route }) {
 
       (async () => {
         try {
-          // 1. Try Mapbox Directions API with hazard exclusion
-          let result = await fetchMapboxDirectionsRoute(activeUserLocation, targetShelterCoords, MAPBOX_TOKEN, transportationMode, hazards);
+          const ROUTE_CACHE_KEY = '@evacroute_cached_routes_v1';
+          const shelterKey = activeTargetShelter?.id ? String(activeTargetShelter.id) : `${targetShelterCoords[0].toFixed(4)},${targetShelterCoords[1].toFixed(4)}`;
 
-          // 2. If Mapbox with hazard exclusion returns no path, fetch direct Mapbox route to destination
+          let result = null;
           let isHazardIntersected = false;
-          if (!result || !result.path || result.path.length === 0) {
-            result = await fetchMapboxDirectionsRoute(activeUserLocation, targetShelterCoords, MAPBOX_TOKEN, transportationMode, []);
-            if (result && result.path && result.path.length > 0) {
-              isHazardIntersected = true;
+
+          if (!isOffline) {
+            // 1. Try Mapbox Directions API with hazard exclusion when online
+            result = await fetchMapboxDirectionsRoute(activeUserLocation, targetShelterCoords, MAPBOX_TOKEN, transportationMode, hazards);
+
+            // 2. If Mapbox with hazard exclusion returns no path, fetch direct Mapbox route to destination
+            if (!result || !result.path || result.path.length === 0) {
+              result = await fetchMapboxDirectionsRoute(activeUserLocation, targetShelterCoords, MAPBOX_TOKEN, transportationMode, []);
+              if (result && result.path && result.path.length > 0) {
+                isHazardIntersected = true;
+              }
             }
+
+            // Persist real street-snapped Mapbox route locally for immediate offline reuse
+            if (result && result.path && result.path.length > 2) {
+              try {
+                const rawCache = await AsyncStorage.getItem(ROUTE_CACHE_KEY);
+                const parsedCache = rawCache ? JSON.parse(rawCache) : {};
+                parsedCache[shelterKey] = {
+                  origin: activeUserLocation,
+                  destination: targetShelterCoords,
+                  mode: transportationMode,
+                  path: result.path,
+                  steps: result.steps || [],
+                  distanceMeters: result.distanceMeters || 0,
+                  savedAt: Date.now(),
+                };
+                const keys = Object.keys(parsedCache);
+                if (keys.length > 10) {
+                  keys
+                    .sort((a, b) => (parsedCache[a]?.savedAt || 0) - (parsedCache[b]?.savedAt || 0))
+                    .slice(0, keys.length - 10)
+                    .forEach((k) => delete parsedCache[k]);
+                }
+                await AsyncStorage.setItem(ROUTE_CACHE_KEY, JSON.stringify(parsedCache));
+              } catch (_cacheErr) {}
+            }
+          } else {
+            // When offline, check if we have a recently cached street-snapped Mapbox route from nearby
+            try {
+              const rawCache = await AsyncStorage.getItem(ROUTE_CACHE_KEY);
+              const parsedCache = rawCache ? JSON.parse(rawCache) : {};
+              const cachedEntry = parsedCache[shelterKey];
+              if (cachedEntry && Array.isArray(cachedEntry.path) && cachedEntry.path.length > 2) {
+                const originDrift = getDistanceMeters(
+                  activeUserLocation[1],
+                  activeUserLocation[0],
+                  cachedEntry.origin[1],
+                  cachedEntry.origin[0]
+                );
+                const intersectsActiveHazard = (hazards || []).some((h) => {
+                  if (!h || h.is_active === false || h.is_active === 0) return false;
+                  const hLat = parseFloat(h.latitude);
+                  const hLng = parseFloat(h.longitude);
+                  const rad = parseFloat(h.radius_meters || 120);
+                  if (Number.isNaN(hLat) || Number.isNaN(hLng)) return false;
+                  return cachedEntry.path.some((pt) => getDistanceMeters(pt[1], pt[0], hLat, hLng) <= rad);
+                });
+                if (originDrift <= 400 && !intersectsActiveHazard && cachedEntry.mode === transportationMode) {
+                  result = {
+                    status: 'success',
+                    path: [activeUserLocation, ...cachedEntry.path.slice(1)],
+                    steps: cachedEntry.steps || [],
+                    distanceMeters: cachedEntry.distanceMeters || 0,
+                    warnings: ['Using cached road-snapped offline evacuation route'],
+                  };
+                }
+              }
+            } catch (_readCacheErr) {}
           }
 
-          // 3. Fall back to offline A* algorithm if offline or Mapbox API unavailable
+          // 3. Fall back to offline A* algorithm over Zamboanga arterial road graph if offline or Mapbox API unavailable
           if (!result || !result.path || result.path.length === 0) {
             const data = preloadedGraph ? {
               nodesMap: preloadedGraph.nodesMap,
@@ -1880,6 +1944,7 @@ export default function EvacMap({ navigation, route }) {
         targetShelterCoords={targetShelterCoords}
         getBearing={getBearing}
         isNavigating={isNavigating}
+        isOffline={isOffline}
         sheetHeightRef={sheetHeightRef}
         handleStartActiveNavigation={handleStartActiveNavigation}
       />
@@ -1935,57 +2000,97 @@ export default function EvacMap({ navigation, route }) {
         onOpen911Modal={() => setShow911Modal(true)}
       />
 
-      {/* ─── FLOATING ACTION CONTROLS, COMPASS & STYLE FAB ─── */}
-      {isNavigating && routeFreshness.status !== 'none' && (isOffline || routeFreshness.isStale || routeFreshness.status === 'aging') && (
-        <View
-          style={{
-            position: 'absolute',
-            top: (insets?.top || 0) + 128,
-            left: 16,
-            right: 16,
-            zIndex: 110,
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            backgroundColor: routeFreshness.isStale ? '#F59E0B' : '#0F172A',
-            borderRadius: 14,
-            paddingHorizontal: 14,
-            paddingVertical: 10,
-            minHeight: 56,
-            shadowColor: '#000',
-            shadowOpacity: 0.25,
-            shadowRadius: 6,
-            elevation: 6,
-          }}
-        >
-          <Text
+      {/* ─── ROUTE FRESHNESS INDICATOR / 5-MINUTE STALE ALERT BANNER ─── */}
+      {isNavigating && routeFreshness.status !== 'none' && (
+        routeFreshness.isStale || routeFreshness.status === 'aging' ? (
+          <View
             style={{
-              flex: 1,
-              color: routeFreshness.isStale ? '#0F172A' : '#F8FAFC',
-              fontSize: 13,
-              fontWeight: '700',
-              marginRight: 10,
-            }}
-          >
-            {routeFreshness.label}
-          </Text>
-          <TouchableOpacity
-            onPress={handleManualRouteRefresh}
-            accessibilityLabel="Refresh offline evacuation route"
-            style={{
-              backgroundColor: routeFreshness.isStale ? '#0F172A' : '#0284C7',
-              paddingHorizontal: 14,
-              paddingVertical: 10,
-              borderRadius: 10,
-              minHeight: 56,
-              minWidth: 88,
+              position: 'absolute',
+              top: (isActiveTurnByTurn ? Math.max(insets.top + 158, 198) : Math.max(insets.top + 54, 98)) + (isOffline ? 38 : 0) + (!isActiveTurnByTurn && selectedDisasterFilter !== 'all' ? 42 : 0),
+              left: 16,
+              right: 16,
+              zIndex: 95,
+              flexDirection: 'row',
               alignItems: 'center',
-              justifyContent: 'center',
+              justifyContent: 'space-between',
+              backgroundColor: routeFreshness.isStale ? '#F59E0B' : 'rgba(15, 23, 42, 0.94)',
+              borderRadius: 14,
+              paddingHorizontal: 14,
+              paddingVertical: 8,
+              minHeight: 56,
+              borderWidth: 1,
+              borderColor: routeFreshness.isStale ? '#D97706' : 'rgba(56, 189, 248, 0.35)',
+              shadowColor: '#000',
+              shadowOpacity: 0.25,
+              shadowRadius: 6,
+              elevation: 8,
             }}
           >
-            <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>Refresh</Text>
-          </TouchableOpacity>
-        </View>
+            <Text
+              style={{
+                flex: 1,
+                color: routeFreshness.isStale ? '#0F172A' : '#F8FAFC',
+                fontSize: 12.5,
+                fontWeight: '800',
+                marginRight: 10,
+              }}
+            >
+              {routeFreshness.label}
+            </Text>
+            <TouchableOpacity
+              onPress={handleManualRouteRefresh}
+              accessibilityLabel="Refresh offline evacuation route"
+              style={{
+                backgroundColor: routeFreshness.isStale ? '#0F172A' : '#0284C7',
+                paddingHorizontal: 14,
+                paddingVertical: 10,
+                borderRadius: 10,
+                minHeight: 56,
+                minWidth: 84,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>Refresh</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (isOffline && !isActiveTurnByTurn) ? (
+          <View
+            style={{
+              position: 'absolute',
+              top: Math.max(insets.top + 54, 98) + 38 + (selectedDisasterFilter !== 'all' ? 42 : 0),
+              left: 14,
+              zIndex: 45,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 8,
+              backgroundColor: 'rgba(15, 23, 42, 0.90)',
+              borderRadius: 999,
+              paddingLeft: 12,
+              paddingRight: 6,
+              paddingVertical: 5,
+              borderWidth: 1,
+              borderColor: 'rgba(56, 189, 248, 0.35)',
+              elevation: 5,
+            }}
+          >
+            <Text style={{ color: '#E2E8F0', fontSize: 11, fontWeight: '700' }}>
+              {routeFreshness.label}
+            </Text>
+            <TouchableOpacity
+              onPress={handleManualRouteRefresh}
+              accessibilityLabel="Refresh offline evacuation route"
+              style={{
+                backgroundColor: '#0284C7',
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 999,
+              }}
+            >
+              <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>Refresh</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null
       )}
       <EvacMapControlButtons
         styles={styles}

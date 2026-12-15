@@ -23,16 +23,19 @@ export default function NavigationTurnBanner({
   targetShelterCoords,
   getBearing,
   isNavigating,
+  isOffline = false,
   sheetHeightRef,
   handleStartActiveNavigation,
 }) {
+  const offlineTopOffset = isOffline ? 38 : 0;
+
   return (
     <>
       {/* ─── GOOGLE MAPS STYLE TURN-BY-TURN TOP NAVIGATION BANNER ─── */}
       {isActiveTurnByTurn && (
         <View style={{
           position: 'absolute',
-          top: Math.max(insets.top + 10, 50),
+          top: Math.max(insets.top + 10, 50) + offlineTopOffset,
           left: 16,
           right: 16,
           backgroundColor: '#0f172a',

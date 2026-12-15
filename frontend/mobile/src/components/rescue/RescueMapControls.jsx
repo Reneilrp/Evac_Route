@@ -31,6 +31,7 @@ export default function RescueMapControls({
   setMapStyleMode,
   safeVibrate,
   insets,
+  bottomDockHeight = 0,
   activeMission,
   isDarkMode,
   colors,
@@ -134,7 +135,11 @@ export default function RescueMapControls({
         style={[
           styles.bottomLeftControls,
           {
-            bottom: (showDemoControls ? 360 : (activeMission ? 170 : 110)) + Math.max(insets.bottom, 14),
+            bottom: showDemoControls
+              ? Math.max(bottomDockHeight + 170, 360)
+              : bottomDockHeight > 0
+                ? bottomDockHeight + (isSimulationActive ? 62 : 16)
+                : (activeMission ? 290 : 110) + Math.max(insets.bottom, 14),
           },
         ]}
       >

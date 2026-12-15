@@ -26,6 +26,9 @@ export default function EvacMapHeaderBar({
   cacheSyncStatus = {},
   onOpen911Modal,
 }) {
+  // Shift top header cleanly below NetworkStatusBar ("OFFLINE MODE — Using Cached Data") when offline
+  const offlineTopOffset = isOffline ? 38 : 0;
+
   return (
     <>
       {/* ─── Unified Floating Pill Header Bar (Option A) ─── */}
@@ -34,7 +37,7 @@ export default function EvacMapHeaderBar({
         showsHorizontalScrollIndicator={false}
         style={{
           position: 'absolute',
-          top: Math.max(insets.top + 4, 44),
+          top: Math.max(insets.top + 4, 44) + offlineTopOffset,
           left: 0,
           right: 0,
           zIndex: 48,
@@ -253,7 +256,7 @@ export default function EvacMapHeaderBar({
       {selectedDisasterFilter !== 'all' && (
         <View style={{
           position: 'absolute',
-          top: Math.max(insets.top + 48, 92),
+          top: Math.max(insets.top + 48, 92) + offlineTopOffset,
           left: 16,
           right: 16,
           zIndex: 38,
@@ -308,7 +311,7 @@ export default function EvacMapHeaderBar({
       {isDisasterFilterExpanded && (
         <View style={{
           position: 'absolute',
-          top: Math.max(insets.top + 48, 92),
+          top: Math.max(insets.top + 48, 92) + offlineTopOffset,
           right: 125,
           width: 175,
           backgroundColor: isHighContrast ? '#000000' : (isDarkMode ? 'rgba(15, 23, 42, 0.98)' : 'rgba(255, 255, 255, 0.98)'),
@@ -368,7 +371,7 @@ export default function EvacMapHeaderBar({
       {isFilterExpanded && (
         <View style={{
           position: 'absolute',
-          top: Math.max(insets.top + 48, 92),
+          top: Math.max(insets.top + 48, 92) + offlineTopOffset,
           right: 16,
           width: 175,
           backgroundColor: isHighContrast ? '#000000' : (isDarkMode ? 'rgba(15, 23, 42, 0.98)' : 'rgba(255, 255, 255, 0.98)'),
