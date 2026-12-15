@@ -196,4 +196,85 @@ try {
 }
 console.log('✅ 6. Rescue building_fire/road_block classification & Victim-in-Perimeter Final Approach verified.');
 
+// 7. Regression tests for Critical Review Finding C2:
+//    - Online rescue route returned with excludeParam that STILL pierces en-route perimeter MUST trigger tangent detour
+//    - Offline A* rescue fallback when victim is inside an impassable perimeter MUST exempt victim hazard & set isFinalApproachIntoHazard
+console.log('🚑 7. Testing online rescue post-exclude collision verification & offline victim-in-perimeter exemption...');
+const rescueDetourUrls = [];
+let rescueFetchCount = 0;
+globalThis.fetch = async (url) => {
+  rescueDetourUrls.push(String(url));
+  rescueFetchCount++;
+  const coords =
+    rescueFetchCount === 1
+      ? [[122.075, 6.918], [122.070, 6.918], [122.065, 6.918]] // pierces perimeterHazards[1] (id 702 at 122.070, 6.918)
+      : [[122.075, 6.918], [122.070, 6.922], [122.065, 6.918]]; // clean detour north
+  return {
+    ok: true,
+    json: async () => ({
+      code: 'Ok',
+      routes: [
+        {
+          distance: 1100,
+          duration: 120,
+          geometry: { coordinates: coords },
+          legs: [{ steps: [] }],
+        },
+      ],
+    }),
+  };
+};
+try {
+  const detouredRescue = await fetchTacticalRescueRoute(
+    [122.075, 6.918],
+    [122.065, 6.918],
+    'pk.test_token',
+    truckProfile,
+    [perimeterHazards[1]] // en-route high road_block perimeter
+  );
+  assert.strictEqual(
+    rescueDetourUrls.length,
+    2,
+    'Online rescue route returned under excludeParam that still pierces an impassable perimeter MUST trigger tangent detour'
+  );
+  assert.ok(detouredRescue.coordinates.some((pt) => Math.abs(pt[1] - 6.922) < 0.0005));
+} finally {
+  globalThis.fetch = origFetch;
+}
+
+// Offline rescue fallback with victim inside San Jose Fire Perimeter (id 701)
+const offlineRescueGraph = {
+  nodesMap: {
+    1: { id: 1, lat: 6.921, lng: 122.075 },
+    2: { id: 2, lat: 6.918, lng: 122.070 },
+    3: { id: 3, lat: 6.915, lng: 122.065 }, // victim inside perimeter 701
+  },
+  edgesBySource: {
+    1: [{ target_node: 2, distance: 700, geometry: [[122.075, 6.921], [122.070, 6.918]] }],
+    2: [{ target_node: 3, distance: 650, geometry: [[122.070, 6.918], [122.065, 6.915]] }],
+  },
+};
+for (let id = 200; id < 220; id++) {
+  offlineRescueGraph.nodesMap[id] = { id, lat: 7.2 + id * 0.001, lng: 122.3 };
+}
+const offlineApproach = await fetchTacticalRescueRoute(
+  [122.075, 6.921],
+  [122.065, 6.915],
+  '',
+  truckProfile,
+  [perimeterHazards[0]], // victim inside building_fire perimeter
+  [],
+  offlineRescueGraph
+);
+assert.strictEqual(
+  offlineApproach.tacticalTelemetry.isFinalApproachIntoHazard,
+  true,
+  'Offline rescue fallback must set isFinalApproachIntoHazard when victim is inside an impassable perimeter'
+);
+assert.ok(
+  offlineApproach.tacticalTelemetry.statusText.toUpperCase().includes('APPROACHING'),
+  `Offline rescue fallback statusText must indicate approaching hazard, got: ${offlineApproach.tacticalTelemetry.statusText}`
+);
+console.log('✅ 7. Online rescue detour verification & offline victim-in-perimeter exemption verified.');
+
 console.log('\n🎉 ALL TACTICAL RESCUE ROUTER & ROADBLOCK ENGINE TESTS PASSED!');

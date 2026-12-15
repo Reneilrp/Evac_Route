@@ -13,6 +13,7 @@ import {
   doesSegmentIntersectPolygon,
   buildRoadSnappedPerimeter,
   clipRoadsToPerimeterPolygons,
+  doesLineTouchBounds,
 } from './mapHelper';
 
 describe('createCirclePolygon', () => {
@@ -225,5 +226,23 @@ describe('Area Perimeter Geometry & Road-Snapped Hull Helpers', () => {
     expect(fc.features[0].properties.hazard_id).toBe(42);
     expect(fc.features[0].properties.hazard_type).toBe('flood');
     expect(fc.features[0].properties.severity_level).toBe('high');
+
+    // Every emitted highlight vertex must be clipped to the polygon boundary (not stretching outside to 122.068/122.076)
+    for (const [lng, lat] of fc.features[0].geometry.coordinates) {
+      expect(lng).toBeGreaterThanOrEqual(122.070 - 1e-6);
+      expect(lng).toBeLessThanOrEqual(122.074 + 1e-6);
+      expect(lat).toBeGreaterThanOrEqual(6.920 - 1e-6);
+      expect(lat).toBeLessThanOrEqual(6.924 + 1e-6);
+    }
+
+    // Duplicate road lines from composite + rendered layers must be deduplicated
+    const dupFc = clipRoadsToPerimeterPolygons([roads[0], roads[0]], perimeterHazards);
+    expect(dupFc.features).toHaveLength(1);
+  });
+
+  test('doesLineTouchBounds catches long straight arterial piercing bbox with endpoints outside', () => {
+    // Long highway from 122.050 to 122.100 at lat 6.922, passing straight through bbox [122.070..122.074, 6.920..6.924]
+    expect(doesLineTouchBounds([[122.050, 6.922], [122.100, 6.922]], 122.070, 122.074, 6.920, 6.924)).toBe(true);
+    expect(doesLineTouchBounds([[122.050, 6.935], [122.100, 6.935]], 122.070, 122.074, 6.920, 6.924)).toBe(false);
   });
 });

@@ -915,6 +915,87 @@ export function buildRoadSnappedPerimeter(anchor, reachMeters = 150, roadLineStr
   };
 }
 
+export function doesLineTouchBounds(coords, minLng, maxLng, minLat, maxLat) {
+  if (!Array.isArray(coords) || coords.length < 2) return false;
+  const bboxRing = [
+    [minLng, minLat],
+    [maxLng, minLat],
+    [maxLng, maxLat],
+    [minLng, maxLat],
+    [minLng, minLat],
+  ];
+  for (let i = 0; i < coords.length - 1; i++) {
+    const a = coords[i];
+    const b = coords[i + 1];
+    if (
+      Math.max(a[0], b[0]) < minLng ||
+      Math.min(a[0], b[0]) > maxLng ||
+      Math.max(a[1], b[1]) < minLat ||
+      Math.min(a[1], b[1]) > maxLat
+    ) {
+      continue;
+    }
+    if (doesSegmentIntersectPolygon(a, b, bboxRing)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function segmentEdgeIntersectionT(a, b, c, d) {
+  const rX = b[0] - a[0];
+  const rY = b[1] - a[1];
+  const sX = d[0] - c[0];
+  const sY = d[1] - c[1];
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) < 1e-12) return null;
+  const qpx = c[0] - a[0];
+  const qpy = c[1] - a[1];
+  const t = (qpx * sY - qpy * sX) / denom;
+  const u = (qpx * rY - qpy * rX) / denom;
+  if (t >= -1e-9 && t <= 1 + 1e-9 && u >= -1e-9 && u <= 1 + 1e-9) {
+    return Math.max(0, Math.min(1, t));
+  }
+  return null;
+}
+
+function clipSegmentToPolygon(a, b, ring) {
+  const ts = [0, 1];
+  for (let i = 0; i < ring.length - 1; i++) {
+    const t = segmentEdgeIntersectionT(a, b, ring[i], ring[i + 1]);
+    if (t !== null) ts.push(t);
+  }
+  ts.sort((x, y) => x - y);
+
+  const uniqueTs = [ts[0]];
+  for (let i = 1; i < ts.length; i++) {
+    if (ts[i] - uniqueTs[uniqueTs.length - 1] > 1e-6) {
+      uniqueTs.push(ts[i]);
+    }
+  }
+
+  const clippedPieces = [];
+  for (let i = 0; i < uniqueTs.length - 1; i++) {
+    const t0 = uniqueTs[i];
+    const t1 = uniqueTs[i + 1];
+    const tMid = (t0 + t1) / 2;
+    const midPt = [a[0] + tMid * (b[0] - a[0]), a[1] + tMid * (b[1] - a[1])];
+    if (isPointInPolygon(midPt, ring)) {
+      const startPt = [a[0] + t0 * (b[0] - a[0]), a[1] + t0 * (b[1] - a[1])];
+      const endPt = [a[0] + t1 * (b[0] - a[0]), a[1] + t1 * (b[1] - a[1])];
+      clippedPieces.push([startPt, endPt]);
+    }
+  }
+  return clippedPieces;
+}
+
+function makeLineDedupKey(hazardId, coords) {
+  const fmt = (pt) => `${pt[0].toFixed(5)},${pt[1].toFixed(5)}`;
+  const fwd = coords.map(fmt).join('|');
+  const rev = [...coords].reverse().map(fmt).join('|');
+  return `${hazardId}:${fwd < rev ? fwd : rev}`;
+}
+
 export function clipRoadsToPerimeterPolygons(roadLineStrings = [], perimeterHazards = []) {
   const features = [];
   if (!Array.isArray(roadLineStrings) || roadLineStrings.length === 0 || !Array.isArray(perimeterHazards)) {
@@ -943,6 +1024,24 @@ export function clipRoadsToPerimeterPolygons(roadLineStrings = [], perimeterHaza
     return { type: 'FeatureCollection', features };
   }
 
+  const seenKeys = new Set();
+
+  const emitRun = (p, run) => {
+    if (run.length < 2) return;
+    const key = makeLineDedupKey(p.hazard.id ?? 'p', run);
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'LineString', coordinates: run },
+      properties: {
+        hazard_id: p.hazard.id,
+        hazard_type: p.hazard.hazard_type,
+        severity_level: p.hazard.severity_level,
+      },
+    });
+  };
+
   for (const p of preparedPerimeters) {
     for (const line of roadLineStrings) {
       if (!Array.isArray(line) || line.length < 2) continue;
@@ -962,34 +1061,34 @@ export function clipRoadsToPerimeterPolygons(roadLineStrings = [], perimeterHaza
           segMinLat <= p.maxLat;
 
         if (bboxOverlaps && doesSegmentIntersectPolygon(a, b, p.ring)) {
-          if (run.length === 0) {
-            run.push(a, b);
-          } else {
-            run.push(b);
+          const pieces = clipSegmentToPolygon(a, b, p.ring);
+          if (pieces.length === 0) {
+            if (run.length >= 2) {
+              emitRun(p, run);
+              run = [];
+            }
+            continue;
+          }
+          for (const [sPt, ePt] of pieces) {
+            if (run.length === 0) {
+              run.push(sPt, ePt);
+            } else {
+              const prev = run[run.length - 1];
+              if (getHaversineDistance(prev, sPt) <= 2) {
+                run.push(ePt);
+              } else {
+                emitRun(p, run);
+                run = [sPt, ePt];
+              }
+            }
           }
         } else if (run.length >= 2) {
-          features.push({
-            type: 'Feature',
-            geometry: { type: 'LineString', coordinates: run },
-            properties: {
-              hazard_id: p.hazard.id,
-              hazard_type: p.hazard.hazard_type,
-              severity_level: p.hazard.severity_level,
-            },
-          });
+          emitRun(p, run);
           run = [];
         }
       }
       if (run.length >= 2) {
-        features.push({
-          type: 'Feature',
-          geometry: { type: 'LineString', coordinates: run },
-          properties: {
-            hazard_id: p.hazard.id,
-            hazard_type: p.hazard.hazard_type,
-            severity_level: p.hazard.severity_level,
-          },
-        });
+        emitRun(p, run);
       }
     }
   }

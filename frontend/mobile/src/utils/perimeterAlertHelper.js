@@ -1,4 +1,4 @@
-import { isPointInHazard } from './zamboangaGeo.js';
+import { isPointInHazard, doesSegmentIntersectHazard } from './zamboangaGeo.js';
 import { isHazardImpassableForMode } from './astarRouter.js';
 
 function getGeometryLabel(hazard) {
@@ -98,4 +98,74 @@ export function classifyResidentHazardAlert(userLocation, hazards = [], transpor
     insideHazards: [],
     nearbyHazards: [],
   };
+}
+
+/**
+ * Determines whether 1-tap "SAFE ROUTE OUT" should bypass the DestinationProximityModal.
+ * When a resident is already physically trapped inside an impassable perimeter/zone,
+ * never block their escape with a 500m proximity modal unless the target shelter itself
+ * sits strictly inside a DIFFERENT impassable hazard.
+ */
+export function shouldBypassDestinationProximityModal(
+  residentAlert,
+  targetFacility,
+  hazards = [],
+  transportationMode = 'pedestrian'
+) {
+  if (!residentAlert || residentAlert.tier !== 'inside_impassable' || !targetFacility) {
+    return false;
+  }
+
+  const destLng = parseFloat(targetFacility.longitude ?? targetFacility.lng);
+  const destLat = parseFloat(targetFacility.latitude ?? targetFacility.lat);
+  if (Number.isNaN(destLng) || Number.isNaN(destLat)) return true;
+
+  const enclosingKeys = new Set((residentAlert.insideHazards || []).map((h) => h.id ?? h));
+  const targetInsideOtherImpassable = (hazards || []).some((h) => {
+    if (!h) return false;
+    const isActive = h.is_active !== false && h.is_active !== 0 && h.is_active !== '0';
+    if (!isActive) return false;
+    if (enclosingKeys.has(h.id ?? h)) return false;
+    if (!isHazardImpassableForMode(h, transportationMode)) return false;
+    return isPointInHazard([destLng, destLat], h, 0);
+  });
+
+  return !targetInsideOtherImpassable;
+}
+
+/**
+ * Segment-level cached route validation (prevents piercing newly synced perimeters between
+ * vertices while avoiding false invalidation of an Egress route exiting an enclosing hazard).
+ */
+export function doesCachedRouteViolateActiveHazards(
+  pathCoords,
+  userLocation,
+  hazards = [],
+  transportationMode = 'pedestrian'
+) {
+  if (!Array.isArray(pathCoords) || pathCoords.length < 2 || !Array.isArray(hazards) || hazards.length === 0) {
+    return false;
+  }
+
+  const activeImpassable = hazards.filter((h) => {
+    if (!h) return false;
+    const isActive = h.is_active !== false && h.is_active !== 0 && h.is_active !== '0';
+    if (!isActive) return false;
+    if (!isHazardImpassableForMode(h, transportationMode)) return false;
+    if (Array.isArray(userLocation) && userLocation.length >= 2 && isPointInHazard(userLocation, h, 0)) {
+      return false; // Exempt origin-enclosing hazard in Egress Mode
+    }
+    return true;
+  });
+
+  if (activeImpassable.length === 0) return false;
+
+  for (let i = 0; i < pathCoords.length - 1; i++) {
+    for (const h of activeImpassable) {
+      if (doesSegmentIntersectHazard(pathCoords[i], pathCoords[i + 1], h, 0)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }

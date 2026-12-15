@@ -847,46 +847,59 @@ class IncidentController extends Controller
             ? (bool) $validated['is_active']
             : ! $isFixed;
 
-        // Mark incident as validated
-        $incident->update([
-            'status' => 'approved',
-            'validation_status' => 'cdrrmo_validated',
-            'reviewed_by' => $reviewerId,
-            'reviewed_at' => now(),
-            'review_note' => $validated['note'] ?? $incident->review_note,
-        ]);
-
-        // Find linked hazard or create if missing
-        $hazard = Hazard::where('pending_incident_id', $incident->id)
+        // Validate & normalize perimeter coordinates BEFORE any database mutation
+        $existingHazard = Hazard::where('pending_incident_id', $incident->id)
             ->orWhere('id', $incident->hazard_id)
             ->first();
 
-        $effectiveGeometryType = $validated['geometry_type'] ?? ($hazard?->geometry_type ?? 'circle');
+        $effectiveGeometryType = $validated['geometry_type'] ?? ($existingHazard?->geometry_type ?? 'circle');
         $rawCorridorCoords = array_key_exists('corridor_coordinates', $validated)
             ? $validated['corridor_coordinates']
-            : ($hazard?->corridor_coordinates ?? null);
+            : ($existingHazard?->corridor_coordinates ?? null);
         $normalizedCorridorCoords = HazardController::normalizeGeometryCoordinates(
             $effectiveGeometryType,
             $rawCorridorCoords
         );
 
-        if ($hazard) {
-            $hazard->update([
-                'name' => $validated['name'] ?? $hazard->name,
-                'hazard_type' => $validated['hazard_type'] ?? $hazard->hazard_type,
-                'severity_level' => $validated['severity_level'] ?? $hazard->severity_level,
-                'radius_meters' => $validated['radius_meters'] ?? $hazard->radius_meters,
-                'geometry_type' => $effectiveGeometryType,
-                'corridor_coordinates' => $normalizedCorridorCoords,
-                'is_fixed_flood_spot' => $isFixed,
-                'is_active' => $isActive,
+        $hazard = DB::transaction(function () use (
+            $incident,
+            $existingHazard,
+            $validated,
+            $reviewerId,
+            $isFixed,
+            $isActive,
+            $effectiveGeometryType,
+            $normalizedCorridorCoords
+        ) {
+            // Mark incident as validated
+            $incident->update([
+                'status' => 'approved',
                 'validation_status' => 'cdrrmo_validated',
-                'is_validated_by_cdrrmo' => true,
-                'validated_by' => $reviewerId,
-                'validated_at' => now(),
+                'reviewed_by' => $reviewerId,
+                'reviewed_at' => now(),
+                'review_note' => $validated['note'] ?? $incident->review_note,
             ]);
-        } else {
-            $hazard = Hazard::create([
+
+            if ($existingHazard) {
+                $existingHazard->update([
+                    'name' => $validated['name'] ?? $existingHazard->name,
+                    'hazard_type' => $validated['hazard_type'] ?? $existingHazard->hazard_type,
+                    'severity_level' => $validated['severity_level'] ?? $existingHazard->severity_level,
+                    'radius_meters' => $validated['radius_meters'] ?? $existingHazard->radius_meters,
+                    'geometry_type' => $effectiveGeometryType,
+                    'corridor_coordinates' => $normalizedCorridorCoords,
+                    'is_fixed_flood_spot' => $isFixed,
+                    'is_active' => $isActive,
+                    'validation_status' => 'cdrrmo_validated',
+                    'is_validated_by_cdrrmo' => true,
+                    'validated_by' => $reviewerId,
+                    'validated_at' => now(),
+                ]);
+
+                return $existingHazard;
+            }
+
+            $created = Hazard::create([
                 'pending_incident_id' => $incident->id,
                 'name' => $validated['name'] ?? $incident->name,
                 'latitude' => $incident->latitude,
@@ -905,8 +918,11 @@ class IncidentController extends Controller
                 'validated_by' => $reviewerId,
                 'validated_at' => now(),
             ]);
-            $incident->update(['hazard_id' => $hazard->id]);
-        }
+
+            $incident->update(['hazard_id' => $created->id]);
+
+            return $created;
+        });
 
         // Broadcast real-time hazard update
         try {

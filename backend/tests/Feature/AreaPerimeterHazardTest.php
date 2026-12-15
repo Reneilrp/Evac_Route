@@ -140,4 +140,40 @@ class AreaPerimeterHazardTest extends TestCase
         $this->assertCount(4, $hazard->corridor_coordinates);
         $this->assertEquals($hazard->corridor_coordinates[0], $hazard->corridor_coordinates[3]);
     }
+
+    public function test_invalid_perimeter_validation_does_not_mark_incident_as_approved(): void
+    {
+        $resident = User::factory()->create(['role' => 'resident']);
+        $admin = User::factory()->create(['role' => 'admin']);
+
+        Sanctum::actingAs($resident);
+        $createRes = $this->postJson('/api/incidents', [
+            'hazard_type' => 'flood',
+            'severity_level' => 'high',
+            'latitude' => 6.9214,
+            'longitude' => 122.0775,
+            'barangay' => 'Tetuan',
+        ]);
+        $incidentId = $createRes->json('data.id');
+
+        Sanctum::actingAs($admin);
+        $badRes = $this->postJson("/api/incidents/{$incidentId}/validate", [
+            'name' => 'Broken Perimeter',
+            'geometry_type' => 'perimeter',
+            'corridor_coordinates' => [
+                [122.0750, 6.9200],
+                [122.0800, 6.9200],
+            ],
+        ]);
+
+        $badRes->assertStatus(422);
+        $badRes->assertJsonValidationErrors(['corridor_coordinates']);
+
+        // Incident must NOT have been prematurely committed as approved!
+        $this->assertDatabaseHas('pending_incidents', [
+            'id' => $incidentId,
+            'status' => 'pending',
+            'validation_status' => 'community_active',
+        ]);
+    }
 }

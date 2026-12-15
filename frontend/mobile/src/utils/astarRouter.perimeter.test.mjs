@@ -267,4 +267,84 @@ try {
 }
 console.log('✅ Online Mapbox perimeter exclusions & Egress Mode verified.\n');
 
+// 7. Regression tests for review findings (I4):
+//    - id-less hazards must NOT cross-exempt each other
+//    - is_active === undefined must be treated as active in fetchMapboxDirectionsRoute
+//    - detour re-fetch must retain non-intersected exclusions
+console.log('7. Testing id-less multi-hazard Egress separation & Mapbox is_active/detour retention...');
+const idLessEnclosingA = { ...enclosingPerimeterA };
+delete idLessEnclosingA.id;
+const idLessBlockingB = { ...northBlockingPerimeterB };
+delete idLessBlockingB.id;
+
+const gIdLess = buildSyntheticGraph();
+const resIdLess = calculateOfflineRoute(
+  [122.063, 6.920],
+  [122.070, 6.920],
+  { ...gIdLess, hazards: [idLessEnclosingA, idLessBlockingB] },
+  'pedestrian'
+);
+assert.strictEqual(resIdLess.status, 'success');
+assert.ok(
+  resIdLess.path.some((pt) => Math.abs(pt[1] - 6.915) < 0.0005),
+  'Two id-less hazards must NOT cross-exempt each other in Egress Mode'
+);
+
+const undefActiveHazard = { ...northBlockingPerimeterB };
+delete undefActiveHazard.is_active;
+const otherImpassable = {
+  ...centerPerimeter,
+  id: 999,
+  latitude: 6.915,
+  longitude: 122.065,
+  corridor_coordinates: [
+    [122.064, 6.914],
+    [122.066, 6.914],
+    [122.066, 6.916],
+    [122.064, 6.916],
+    [122.064, 6.914],
+  ],
+};
+
+const detourCallUrls = [];
+let callIdx = 0;
+globalThis.fetch = async (url) => {
+  detourCallUrls.push(String(url));
+  callIdx++;
+  // First call returns route piercing undefActiveHazard; second call returns clean detour
+  const coords =
+    callIdx === 1
+      ? [[122.060, 6.925], [122.065, 6.925], [122.070, 6.925]]
+      : [[122.060, 6.925], [122.065, 6.929], [122.070, 6.925]];
+  return {
+    ok: true,
+    json: async () => ({
+      code: 'Ok',
+      routes: [
+        {
+          distance: 1000,
+          duration: 130,
+          geometry: { coordinates: coords },
+          legs: [{ steps: [] }],
+        },
+      ],
+    }),
+  };
+};
+try {
+  await fetchMapboxDirectionsRoute(
+    [122.060, 6.925],
+    [122.070, 6.925],
+    'pk.test_token',
+    'car',
+    [undefActiveHazard, otherImpassable]
+  );
+  assert.strictEqual(detourCallUrls.length, 2, 'Hazard with is_active: undefined must still trigger detour verification');
+  const secondExclude = new URL(detourCallUrls[1]).searchParams.get('exclude') || '';
+  assert.ok(secondExclude.includes('122.065'), 'Detour re-fetch must retain non-intersected hazard exclusions');
+} finally {
+  globalThis.fetch = originalFetch;
+}
+console.log('✅ id-less hazard separation, undefined is_active handling, and detour exclusion retention verified.\n');
+
 console.log('🎉 ALL PERIMETER, CORRIDOR & EGRESS ROUTING TESTS PASSED!');

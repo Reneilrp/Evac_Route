@@ -182,8 +182,8 @@ export async function fetchTacticalRescueRoute(
   // If the victim destination pin is already inside a critical hazard, exempt ONLY that hazard
   // from exclude/detour so the rescue unit can reach them while still avoiding all other obstacles.
   const targetEnclosingObstacles = criticalObstacles.filter((h) => isPointInHazard(endCoord, h, 0));
-  const targetEnclosingIds = new Set(targetEnclosingObstacles.map((h) => h.id));
-  const enRouteObstacles = criticalObstacles.filter((h) => !targetEnclosingIds.has(h.id));
+  const targetEnclosingKeys = new Set(targetEnclosingObstacles.map((h) => h.id ?? h));
+  const enRouteObstacles = criticalObstacles.filter((h) => !targetEnclosingKeys.has(h.id ?? h));
 
   // If non-target critical obstacles exist, build shape-aware Mapbox exclude points
   let excludeParam = '';
@@ -251,45 +251,50 @@ export async function fetchTacticalRescueRoute(
         const cleanData = await fetchJsonWithTimeout(cleanUrl);
         if (cleanData.code === 'Ok' && cleanData.routes && cleanData.routes.length > 0) {
           data = cleanData;
+        }
+      }
 
-          // Check if clean route intersects any non-target critical obstacle, and attempt a tangent detour waypoint
-          if (enRouteObstacles.length > 0) {
-            const rawCoords = data.routes[0].geometry.coordinates;
-            let hitObstacle = null;
-            for (let i = 0; i < rawCoords.length - 1; i++) {
-              for (const obs of enRouteObstacles) {
-                if (doesSegmentIntersectHazard(rawCoords[i], rawCoords[i + 1], obs, 15)) {
-                  hitObstacle = obs;
-                  break;
-                }
-              }
-              if (hitObstacle) break;
+      // Verify EVERY candidate Mapbox rescue route (even ones returned under excludeParam)
+      // against ALL non-target impassable obstacles so no route slices between sampled exclude points
+      if (data.code === 'Ok' && data.routes && data.routes.length > 0 && enRouteObstacles.length > 0) {
+        const rawCoords = data.routes[0].geometry.coordinates;
+        let hitObstacle = null;
+        for (let i = 0; i < rawCoords.length - 1; i++) {
+          for (const obs of enRouteObstacles) {
+            if (doesSegmentIntersectHazard(rawCoords[i], rawCoords[i + 1], obs, 15)) {
+              hitObstacle = obs;
+              break;
             }
+          }
+          if (hitObstacle) break;
+        }
 
-            if (hitObstacle) {
-              const bbox = getHazardBoundingBox(hitObstacle, 90);
-              const obsLng = (bbox.minLng + bbox.maxLng) / 2;
-              const obsLat = (bbox.minLat + bbox.maxLat) / 2;
-              const midLat = (startCoord[1] + endCoord[1]) / 2;
-              const midLng = (startCoord[0] + endCoord[0]) / 2;
-              let dx = midLng - obsLng;
-              let dy = midLat - obsLat;
-              let len = Math.sqrt(dx * dx + dy * dy);
-              if (len < 0.0001) { dx = 1; dy = 1; len = Math.sqrt(2); }
+        if (hitObstacle) {
+          const bbox = getHazardBoundingBox(hitObstacle, 90);
+          const obsLng = (bbox.minLng + bbox.maxLng) / 2;
+          const obsLat = (bbox.minLat + bbox.maxLat) / 2;
+          const midLat = (startCoord[1] + endCoord[1]) / 2;
+          const midLng = (startCoord[0] + endCoord[0]) / 2;
+          let dx = midLng - obsLng;
+          let dy = midLat - obsLat;
+          let len = Math.sqrt(dx * dx + dy * dy);
+          if (len < 0.0001) {
+            dx = -(endCoord[1] - startCoord[1]);
+            dy = endCoord[0] - startCoord[0];
+            len = Math.sqrt(dx * dx + dy * dy) || 1;
+          }
 
-              const halfLng = Math.max(0.0008, (bbox.maxLng - bbox.minLng) / 2);
-              const halfLat = Math.max(0.0008, (bbox.maxLat - bbox.minLat) / 2);
-              const detourPoint = [
-                obsLng + (dx / len) * halfLng * 1.15,
-                obsLat + (dy / len) * halfLat * 1.15,
-              ];
+          const halfLng = Math.max(0.0008, (bbox.maxLng - bbox.minLng) / 2);
+          const halfLat = Math.max(0.0008, (bbox.maxLat - bbox.minLat) / 2);
+          const detourPoint = [
+            obsLng + (dx / len) * halfLng * 1.15,
+            obsLat + (dy / len) * halfLat * 1.15,
+          ];
 
-              const detourUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${detourPoint[0].toFixed(6)},${detourPoint[1].toFixed(6)};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&access_token=${token}`;
-              const detourData = await fetchJsonWithTimeout(detourUrl);
-              if (detourData.code === 'Ok' && detourData.routes && detourData.routes.length > 0) {
-                data = detourData;
-              }
-            }
+          const detourUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${detourPoint[0].toFixed(6)},${detourPoint[1].toFixed(6)};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&access_token=${token}`;
+          const detourData = await fetchJsonWithTimeout(detourUrl);
+          if (detourData.code === 'Ok' && detourData.routes && detourData.routes.length > 0) {
+            data = detourData;
           }
         }
       }
@@ -386,7 +391,11 @@ export async function fetchTacticalRescueRoute(
 
   // 2. Offline / API-failure A* road-network graph fallback (follows real Zamboanga road edges)
   try {
-    const astarHazards = [...(hazards || []), ...(criticalObstacles || [])];
+    const isTargetInsideImpassable = targetEnclosingObstacles.length > 0;
+    // Exempt ONLY target-enclosing hazards so offline A* can approach a trapped victim inside a perimeter
+    const astarHazards = [...(hazards || []), ...(enRouteObstacles || [])].filter(
+      (h) => !targetEnclosingKeys.has(h?.id ?? h)
+    );
     const preloadedData = offlineGraph?.nodesMap && offlineGraph?.edgesBySource
       ? { nodesMap: offlineGraph.nodesMap, edgesBySource: offlineGraph.edgesBySource, hazards: astarHazards }
       : null;
@@ -422,12 +431,17 @@ export async function fetchTacticalRescueRoute(
         ],
         tacticalTelemetry: {
           strategy: isWater ? 'water_corridor' : 'offline_astar',
-          badgeType: isWater ? 'water' : (criticalObstacles.length > 0 ? 'detour' : 'normal'),
-          statusText: isWater
+          badgeType: isTargetInsideImpassable ? 'detour' : (isWater ? 'water' : (enRouteObstacles.length > 0 ? 'detour' : 'normal')),
+          statusText: isTargetInsideImpassable
+            ? `APPROACHING IMPASSABLE PERIMETER (OFFLINE A*) • Victim inside "${
+                targetEnclosingObstacles[0]?.name || 'Critical Hazard'
+              }"`
+            : isWater
             ? 'WATER ROUTE (OFFLINE A*) • Local corridor active'
             : 'OFFLINE A* ROUTE • Street graph navigation',
           penetratedFloods: [],
-          detouredCriticalCount: criticalObstacles.length,
+          detouredCriticalCount: enRouteObstacles.length,
+          isFinalApproachIntoHazard: isTargetInsideImpassable,
           unitLabel: capability.label,
           isFallback: true,
         },

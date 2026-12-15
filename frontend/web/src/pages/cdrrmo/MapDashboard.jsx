@@ -40,6 +40,7 @@ import {
   traceRoadSegmentBetweenPoints,
   fetchMapboxRoadCorridor,
   buildRoadSnappedPerimeter,
+  doesLineTouchBounds,
   ZAMBOANGA_CENTER,
   ZAMBOANGA_MAX_BOUNDS,
   ZAMBOANGA_MIN_ZOOM,
@@ -135,6 +136,7 @@ export default function MapDashboard() {
   const [drawingCorridorCoords, setDrawingCorridorCoords] = useState(null);
   const [drawingAffectedRoads, setDrawingAffectedRoads] = useState([]);
   const [drawingPerimeterFallback, setDrawingPerimeterFallback] = useState(false);
+  const [isPerimeterPresetLocked, setIsPerimeterPresetLocked] = useState(false);
   const corridorDebounceRef = useRef(null);
   const perimeterRafRef = useRef(null);
 
@@ -245,15 +247,18 @@ export default function MapDashboard() {
     const minLat = lat - dLat;
     const maxLat = lat + dLat;
 
+    const seenLineKeys = new Set();
     const pushLineIfNear = (coords) => {
       if (!Array.isArray(coords) || coords.length < 2) return;
-      for (let i = 0; i < coords.length; i++) {
-        const [cLng, cLat] = coords[i];
-        if (cLng >= minLng && cLng <= maxLng && cLat >= minLat && cLat <= maxLat) {
-          lines.push(coords);
-          return;
-        }
-      }
+      if (!doesLineTouchBounds(coords, minLng, maxLng, minLat, maxLat)) return;
+      const first = coords[0];
+      const last = coords[coords.length - 1];
+      const aKey = `${first[0].toFixed(5)},${first[1].toFixed(5)}`;
+      const bKey = `${last[0].toFixed(5)},${last[1].toFixed(5)}`;
+      const dedupKey = aKey < bKey ? `${aKey}|${bKey}|${coords.length}` : `${bKey}|${aKey}|${coords.length}`;
+      if (seenLineKeys.has(dedupKey)) return;
+      seenLineKeys.add(dedupKey);
+      lines.push(coords);
     };
 
     if (roadNetwork?.edges) {
@@ -334,6 +339,11 @@ export default function MapDashboard() {
 
   const handleApplyPerimeterPreset = useCallback((presetMeters) => {
     if (!pendingLocation) return;
+    if (perimeterRafRef.current) {
+      cancelAnimationFrame(perimeterRafRef.current);
+      perimeterRafRef.current = null;
+    }
+    setIsPerimeterPresetLocked(true);
     const anchor = [pendingLocation.longitude, pendingLocation.latitude];
     computePerimeterPreview(anchor, presetMeters);
 
@@ -367,6 +377,7 @@ export default function MapDashboard() {
       cancelAnimationFrame(perimeterRafRef.current);
       perimeterRafRef.current = null;
     }
+    setIsPerimeterPresetLocked(false);
     setIsDrawingRadius(false);
     setShowHazardForm(true);
   }, []);
@@ -374,6 +385,7 @@ export default function MapDashboard() {
   const handleMapMouseMove = useCallback((e) => {
     if (pinMode === 'hazard' && pendingLocation && isDrawingRadius) {
       if (hazardPinGeometryMode === 'perimeter') {
+        if (isPerimeterPresetLocked) return;
         const distance = getHaversineDistance(
           { lat: pendingLocation.latitude, lng: pendingLocation.longitude },
           e.lngLat
@@ -424,7 +436,7 @@ export default function MapDashboard() {
     } else if (pinMode === 'sim-placement') {
       setPlacementCoords({ longitude: e.lngLat.lng, latitude: e.lngLat.lat });
     }
-  }, [pinMode, pendingLocation, isDrawingRadius, hazardPinGeometryMode, getNearbyRoadLineStrings, computePerimeterPreview]);
+  }, [pinMode, pendingLocation, isDrawingRadius, hazardPinGeometryMode, isPerimeterPresetLocked, getNearbyRoadLineStrings, computePerimeterPreview]);
 
   const inspectLocation = useCallback((lng, lat) => {
     const map = mapRef.current?.getMap ? mapRef.current.getMap() : mapRef.current;
@@ -729,10 +741,9 @@ export default function MapDashboard() {
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
-        if (pinMode) setPinMode(null);
-        if (pendingLocation) setPendingLocation(null);
-        if (showShelterForm) setShowShelterForm(false);
-        if (showHazardForm) setShowHazardForm(false);
+        if (pinMode || pendingLocation || isDrawingRadius || showShelterForm || showHazardForm) {
+          handleCancelPin();
+        }
         if (selectedHazard) setSelectedHazard(null);
         if (selectedShelter) setSelectedShelter(null);
         if (isDeleteConfirmOpen) setIsDeleteConfirmOpen(false);
@@ -742,7 +753,7 @@ export default function MapDashboard() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
-    pinMode, pendingLocation, showShelterForm, showHazardForm,
+    pinMode, pendingLocation, isDrawingRadius, showShelterForm, showHazardForm,
     selectedHazard, selectedShelter, isDeleteConfirmOpen, layersOpen
   ]);
 
@@ -843,6 +854,7 @@ export default function MapDashboard() {
             const anchor = [e.lngLat.lng, e.lngLat.lat];
             setPendingLocation({ longitude: anchor[0], latitude: anchor[1] });
             setDrawingEnd({ longitude: anchor[0], latitude: anchor[1] });
+            setIsPerimeterPresetLocked(false);
             setIsDrawingRadius(true);
             computePerimeterPreview(anchor, 150);
           } else if (hazardPinGeometryMode === 'road_corridor') {
@@ -921,6 +933,7 @@ export default function MapDashboard() {
     setDrawingCorridorCoords(null);
     setDrawingAffectedRoads([]);
     setDrawingPerimeterFallback(false);
+    setIsPerimeterPresetLocked(false);
     setDrawingEnd(null);
     setShowShelterForm(false); 
     setShowHazardForm(false); 
@@ -1186,6 +1199,7 @@ export default function MapDashboard() {
                             setPinMode('hazard');
                             setPendingLocation({ longitude: lng, latitude: lat });
                             setDrawingEnd({ longitude: lng, latitude: lat });
+                            setIsPerimeterPresetLocked(true);
                             setIsDrawingRadius(true);
                             computePerimeterPreview([lng, lat], 150);
                           }}
@@ -1312,6 +1326,14 @@ export default function MapDashboard() {
                                 {p.label}
                               </button>
                             ))}
+                            <button
+                              type="button"
+                              onClick={() => setIsPerimeterPresetLocked((prev) => !prev)}
+                              className="px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold uppercase tracking-wide border border-white/20 transition cursor-pointer"
+                              title="Toggle hover resizing vs locked preset size"
+                            >
+                              {isPerimeterPresetLocked ? '↔ Free Resize' : '🔒 Hold Size'}
+                            </button>
                             <button
                               type="button"
                               onClick={handleConfirmPerimeterPreview}

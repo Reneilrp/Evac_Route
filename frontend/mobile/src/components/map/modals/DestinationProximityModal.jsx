@@ -11,6 +11,7 @@ export default function DestinationProximityModal({
   onClose,
   targetFacility,
   hazardInfo,
+  isInsideActiveHazard = false,
   onProceedAnyway,
 }) {
   return (
@@ -77,7 +78,9 @@ export default function DestinationProximityModal({
             textAlign: 'center',
             marginBottom: 16,
           }}>
-            You are currently in a safe area, but your target{' '}
+            {isInsideActiveHazard
+              ? 'You are inside an active hazard area, and your target '
+              : 'You are currently in a safe area, but your target '}
             <Text style={{ color: '#f87171', fontWeight: 'bold' }}>
               {targetFacility?.name || 'Destination'}
             </Text>{' '}

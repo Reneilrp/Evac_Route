@@ -53,7 +53,11 @@ import {
   createHazardRoadCorridorLine,
   isPointInHazard,
 } from '../../utils/zamboangaGeo';
-import { classifyResidentHazardAlert } from '../../utils/perimeterAlertHelper';
+import {
+  classifyResidentHazardAlert,
+  shouldBypassDestinationProximityModal,
+  doesCachedRouteViolateActiveHazards,
+} from '../../utils/perimeterAlertHelper';
 import NavigationPuck from '../../components/rescue/NavigationPuck';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -1046,14 +1050,22 @@ export default function EvacMap({ navigation, route }) {
       return;
     }
 
-    // Proximity Warning Protocol: Trigger Warning Modal if resident is far, but chosen destination is near/inside active hazard circle
-    const hazardNearDestInfo = checkDestinationNearHazard(dest);
-    if (hazardNearDestInfo) {
-      setProximityTargetFacility(dest);
-      setNearSiegeHazardInfo(hazardNearDestInfo);
-      setShowDestinationProximityModal(true);
-      Vibration.vibrate([0, 150, 100, 150]);
-      return;
+    // Proximity Warning Protocol: Trigger Warning Modal unless resident is escaping an impassable perimeter via 1-tap Egress
+    const bypassProximity = shouldBypassDestinationProximityModal(
+      residentHazardAlert,
+      dest,
+      hazards,
+      transportationMode
+    );
+    if (!bypassProximity) {
+      const hazardNearDestInfo = checkDestinationNearHazard(dest);
+      if (hazardNearDestInfo) {
+        setProximityTargetFacility(dest);
+        setNearSiegeHazardInfo(hazardNearDestInfo);
+        setShowDestinationProximityModal(true);
+        Vibration.vibrate([0, 150, 100, 150]);
+        return;
+      }
     }
 
     proceedWithNavigation(dest);
@@ -1178,10 +1190,12 @@ export default function EvacMap({ navigation, route }) {
                   cachedEntry.origin[1],
                   cachedEntry.origin[0]
                 );
-                const intersectsActiveHazard = (hazards || []).some((h) => {
-                  if (!h || h.is_active === false || h.is_active === 0) return false;
-                  return cachedEntry.path.some((pt) => isPointInHazard(pt, h, 0));
-                });
+                const intersectsActiveHazard = doesCachedRouteViolateActiveHazards(
+                  cachedEntry.path,
+                  activeUserLocation,
+                  hazards,
+                  transportationMode
+                );
                 if (originDrift <= 400 && !intersectsActiveHazard && cachedEntry.mode === transportationMode) {
                   result = {
                     status: 'success',
@@ -2189,6 +2203,10 @@ export default function EvacMap({ navigation, route }) {
         onClose={() => setShowDestinationProximityModal(false)}
         targetFacility={proximityTargetFacility}
         hazardInfo={nearSiegeHazardInfo}
+        isInsideActiveHazard={
+          residentHazardAlert.tier === 'inside_impassable' ||
+          residentHazardAlert.tier === 'inside_caution'
+        }
         onProceedAnyway={() => {
           if (proximityTargetFacility) {
             proceedWithNavigation(proximityTargetFacility);

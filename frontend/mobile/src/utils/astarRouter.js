@@ -189,13 +189,13 @@ function pushPointOutsideHazard(pt, h) {
  * Fetches real-time Polyline Road-Snapped Route from Mapbox Directions API.
  * Ensures turn-by-turn road curves, highways, and street geometry fit precisely on Mapbox vector maps.
  */
-function sanitizePathFromHazards(pathCoords, activeHazards, mode = 'pedestrian', exemptIds = new Set()) {
+function sanitizePathFromHazards(pathCoords, activeHazards, mode = 'pedestrian', exemptKeys = new Set()) {
   if (!activeHazards || activeHazards.length === 0 || !pathCoords || pathCoords.length < 2) {
     return pathCoords;
   }
 
   const blockHazards = activeHazards.filter(
-    (h) => !exemptIds.has(h.id) && isHazardImpassableForMode(h, mode)
+    (h) => !exemptKeys.has(h.id ?? h) && isHazardImpassableForMode(h, mode)
   );
   if (blockHazards.length === 0) return pathCoords;
 
@@ -224,13 +224,21 @@ function sanitizePathFromHazards(pathCoords, activeHazards, mode = 'pedestrian',
 export async function fetchMapboxDirectionsRoute(userLocation, shelterLocation, mapboxToken, mode = 'pedestrian', hazards = []) {
   if (!mapboxToken || !userLocation || !shelterLocation) return null;
   
-  const activeHazards = (hazards || []).filter(h => h.longitude && h.latitude && (h.is_active === true || h.is_active === 1 || h.is_active === '1'));
+  const activeHazards = (hazards || []).filter(
+    (h) =>
+      h &&
+      h.longitude != null &&
+      h.latitude != null &&
+      h.is_active !== false &&
+      h.is_active !== 0 &&
+      h.is_active !== '0'
+  );
   const enclosingHazards = activeHazards.filter(
     (h) => isHazardImpassableForMode(h, mode) && isPointInHazard(userLocation, h, 0)
   );
-  const enclosingIds = new Set(enclosingHazards.map((h) => h.id));
+  const enclosingKeys = new Set(enclosingHazards.map((h) => h.id ?? h));
   const avoidHazards = activeHazards.filter(
-    (h) => !enclosingIds.has(h.id) && isHazardImpassableForMode(h, mode)
+    (h) => !enclosingKeys.has(h.id ?? h) && isHazardImpassableForMode(h, mode)
   );
   
   let excludeParam = '';
@@ -301,8 +309,20 @@ export async function fetchMapboxDirectionsRoute(userLocation, shelterLocation, 
           hLat + (dy / len) * halfLat * 1.15,
         ];
 
+        // Retain non-intersected hazard exclusions on detour re-fetch so detour doesn't clip a neighboring perimeter
+        const hitKey = intersectedHazard.id ?? intersectedHazard;
+        const remainingAvoid = avoidHazards.filter((h) => (h.id ?? h) !== hitKey);
+        const remainingExcludes = [];
+        for (const rh of remainingAvoid.slice(0, 3)) {
+          remainingExcludes.push(...buildHazardExcludePoints(rh));
+        }
+        const detourExcludeStr =
+          remainingExcludes.length > 0
+            ? `&exclude=${encodeURIComponent(remainingExcludes.slice(0, 10).join(','))}`
+            : '';
+
         // Re-fetch Mapbox Directions API with detour waypoint outside hazard
-        const detourUrl = buildUrl([userLocation, detourWaypoint, shelterLocation], 'driving', '');
+        const detourUrl = buildUrl([userLocation, detourWaypoint, shelterLocation], 'driving', detourExcludeStr);
         const detourRes = await fetch(detourUrl);
         const detourData = await detourRes.json();
         if (detourData.code === 'Ok' && detourData.routes && detourData.routes.length > 0) {
@@ -314,7 +334,7 @@ export async function fetchMapboxDirectionsRoute(userLocation, shelterLocation, 
     if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
       const routeData = data.routes[0];
       const rawPath = routeData.geometry.coordinates;
-      const sanitizedPath = sanitizePathFromHazards(rawPath, avoidHazards, mode, enclosingIds);
+      const sanitizedPath = sanitizePathFromHazards(rawPath, avoidHazards, mode, enclosingKeys);
       const warnings = getPathWarnings(sanitizedPath, activeHazards, mode, enclosingHazards);
 
       const allSteps = [];
@@ -748,12 +768,22 @@ export function calculateOfflineRoute(userLocation, shelterLocation, preloadedDa
 
     if (!startNode || !endNode) {
       console.warn('Could not map GPS points to offline road network nodes. Returning hazard-sanitized direct route.');
-      const fallbackPath = sanitizePathFromHazards([userLocation, shelterLocation], hazards);
+      const fallbackEnclosing = (hazards || []).filter(
+        (h) => isHazardImpassableForMode(h, transportationMode) && isPointInHazard(userLocation, h, 0)
+      );
+      const fallbackExemptKeys = new Set(fallbackEnclosing.map((h) => h.id ?? h));
+      const fallbackPath = sanitizePathFromHazards(
+        [userLocation, shelterLocation],
+        hazards,
+        transportationMode,
+        fallbackExemptKeys
+      );
       return {
         status: 'success',
         path: fallbackPath,
         distanceMeters: getDistanceMeters(userLat, userLng, shelterLat, shelterLng),
-        warnings: ['Direct route trajectory (Road graph sync pending)']
+        isEgressRoute: fallbackEnclosing.length > 0,
+        warnings: ['Direct route trajectory (Road graph sync pending)'],
       };
     }
 
@@ -828,7 +858,15 @@ export function calculateOfflineRoute(userLocation, shelterLocation, preloadedDa
 
       // If we reached the destination node, reconstruct the path
       if (currentId === endNode.id) {
-        const path = reconstructPath(cameFrom, currentId, userLocation, shelterLocation, hazards);
+        const path = reconstructPath(
+          cameFrom,
+          currentId,
+          userLocation,
+          shelterLocation,
+          hazardsWithBounds,
+          transportationMode,
+          enclosingHazards
+        );
         const warnings = getPathWarnings(path, hazardsWithBounds, transportationMode, enclosingHazards);
         let totalMeters = 0;
         for (let i = 0; i < path.length - 1; i++) {
@@ -937,7 +975,15 @@ export function calculateOfflineRoute(userLocation, shelterLocation, preloadedDa
 /**
  * Backtracks the A* parents map to compile the full sequence of coordinates.
  */
-function reconstructPath(cameFrom, currentId, userLocation, shelterLocation, hazards = []) {
+function reconstructPath(
+  cameFrom,
+  currentId,
+  userLocation,
+  shelterLocation,
+  hazards = [],
+  transportationMode = 'pedestrian',
+  enclosingHazards = []
+) {
   let pathCoords = [];
   let curr = currentId;
 
@@ -955,7 +1001,13 @@ function reconstructPath(cameFrom, currentId, userLocation, shelterLocation, haz
       (userLocation[0] + shelterLocation[0]) / 2,
       (userLocation[1] + shelterLocation[1]) / 2,
     ];
-    return sanitizePathFromHazards([userLocation, midPt, shelterLocation], hazards);
+    const exemptKeys = new Set((enclosingHazards || []).map((h) => h.id ?? h));
+    return sanitizePathFromHazards(
+      [userLocation, midPt, shelterLocation],
+      hazards,
+      transportationMode,
+      exemptKeys
+    );
   }
 
   // Prepend user actual GPS and append target shelter actual GPS to make the path start and end cleanly
@@ -1002,14 +1054,14 @@ function getPathWarnings(pathCoords, hazards, transportationMode, enclosingHazar
     return Array.from(warnings);
   }
 
-  const enclosingIds = new Set((enclosingHazards || []).map((h) => h.id));
+  const enclosingKeys = new Set((enclosingHazards || []).map((h) => h.id ?? h));
 
   for (let i = 0; i < pathCoords.length; i++) {
     const pt = pathCoords[i];
     const nextPt = i < pathCoords.length - 1 ? pathCoords[i + 1] : null;
 
     for (const h of hazards) {
-      if (!h || enclosingIds.has(h.id)) continue;
+      if (!h || enclosingKeys.has(h.id ?? h)) continue;
       const intersects = nextPt
         ? doesSegmentIntersectHazard(pt, nextPt, h, 0)
         : isPointInHazard(pt, h, 0);
