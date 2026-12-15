@@ -56,7 +56,8 @@ function App() {
       retryInterval = setInterval(() => {
         NetInfo.fetch()
           .then((netState) => {
-            if (netState.isConnected === true && netState.isInternetReachable !== false) {
+            // Do not block on isInternetReachable (often falsely false on some Android carriers)
+            if (netState.isConnected !== false) {
               attemptSosFlush(false);
             }
           })
@@ -119,9 +120,8 @@ function App() {
 
     // ── Network status listener (handles offline -> online transitions & DNS settle delay) ──
     const unsubscribeNetInfo = NetInfo.addEventListener((state) => {
-      const online = state.isConnected === true && state.isInternetReachable !== false;
       setIsOffline(state.isConnected === false);
-      if (online) {
+      if (state.isConnected === true) {
         attemptSosFlush(true);
       }
     });
@@ -131,7 +131,7 @@ function App() {
       if (nextState === 'active') {
         NetInfo.fetch()
           .then((netState) => {
-            if (netState.isConnected === true && netState.isInternetReachable !== false) {
+            if (netState.isConnected !== false) {
               attemptSosFlush(true);
             }
           })
@@ -151,7 +151,7 @@ function App() {
           ensureRetryLoop();
           NetInfo.fetch()
             .then((state) => {
-              if (state.isConnected === true && state.isInternetReachable !== false) {
+              if (state.isConnected !== false) {
                 attemptSosFlush(true);
               }
             })

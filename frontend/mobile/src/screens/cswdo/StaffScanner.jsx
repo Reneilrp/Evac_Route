@@ -151,17 +151,32 @@ export default function StaffScanner() {
 
   // Auto-sync offline check-in queue upon network reconnection
   useEffect(() => {
-    const unsubscribe = NetInfo.addEventListener((state) => {
-      if (state.isConnected && state.isInternetReachable !== false) {
-        flushOfflineCheckinQueue().then((res) => {
+    let settleTimer = null;
+    const triggerCheckinSync = (allowSettleRetry) => {
+      flushOfflineCheckinQueue()
+        .then((res) => {
           if (res?.synced > 0) {
             refreshQueueCount();
             Alert.alert('Cloud Sync Complete', `Successfully synced ${res.synced} offline check-in(s) with central server.`);
+          } else if (allowSettleRetry && res?.remaining > 0 && !settleTimer) {
+            settleTimer = setTimeout(() => {
+              settleTimer = null;
+              triggerCheckinSync(false);
+            }, 3500);
           }
-        });
+        })
+        .catch(() => {});
+    };
+
+    const unsubscribe = NetInfo.addEventListener((state) => {
+      if (state.isConnected === true) {
+        triggerCheckinSync(true);
       }
     });
-    return () => unsubscribe();
+    return () => {
+      if (settleTimer) clearTimeout(settleTimer);
+      unsubscribe();
+    };
   }, [refreshQueueCount]);
 
   const handleManualFlush = async () => {
@@ -612,9 +627,16 @@ export default function StaffScanner() {
 
       Vibration.vibrate([0, 200, 100, 200]);
       const admittedShelter = responseData?.shelter?.name || user?.assigned_shelter?.name || 'Assigned Shelter';
+      const shortageWarnings = Array.isArray(responseData?.shortage_warnings)
+        ? responseData.shortage_warnings
+        : [];
+      const baseMsg = `Resident admitted to ${admittedShelter} (${actualHeadcount || scanResult.headcount} Pax).`;
+      const finalMsg = shortageWarnings.length > 0
+        ? `${baseMsg}\n⚠️ ${shortageWarnings.join(' ')}`
+        : baseMsg;
       setCheckInSuccess({
         shelterName: admittedShelter,
-        message: `Resident admitted to ${admittedShelter} (${actualHeadcount || scanResult.headcount} Pax).`,
+        message: finalMsg,
       });
 
       setScanResult((prev) => ({

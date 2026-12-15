@@ -1,7 +1,28 @@
 import axios from 'axios';
 
+function resolveApiBaseUrl() {
+  const configured = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api';
+  if (typeof window !== 'undefined' && /^https?:\/\//i.test(configured)) {
+    try {
+      const cfgUrl = new URL(configured);
+      const stripWww = (host) => host.replace(/^www\./i, '').toLowerCase();
+      // Keep API & /sanctum/csrf-cookie strictly same-origin across evacroute.app and www.evacroute.app
+      // so host-only XSRF-TOKEN cookies are always readable by document.cookie.
+      if (
+        stripWww(window.location.hostname) === stripWww(cfgUrl.hostname) &&
+        window.location.origin !== cfgUrl.origin
+      ) {
+        return `${window.location.origin}${cfgUrl.pathname.replace(/\/+$/, '')}`;
+      }
+    } catch {
+      // Fall back to configured URL
+    }
+  }
+  return configured;
+}
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api',
+  baseURL: resolveApiBaseUrl(),
   headers: {
     'Content-Type': 'application/json',
     'Accept': 'application/json',
