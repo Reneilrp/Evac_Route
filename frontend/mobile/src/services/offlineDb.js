@@ -325,13 +325,25 @@ export function saveHazards(hazardsList) {
   if (!db || !hazardsList) return;
 
   try {
+    try {
+      db.execSync('ALTER TABLE hazards ADD COLUMN geometry_type TEXT DEFAULT "circle"');
+      db.execSync('ALTER TABLE hazards ADD COLUMN corridor_coordinates TEXT DEFAULT NULL');
+    } catch (_) {
+      // Columns already exist
+    }
+
     db.execSync('DELETE FROM hazards');
     const stmt = db.prepareSync(`
-      INSERT INTO hazards (id, name, lat, lng, radius, disaster_category, hazard_type, severity_level)
-      VALUES ($id, $name, $lat, $lng, $radius, $category, $type, $severity)
+      INSERT INTO hazards (id, name, lat, lng, radius, disaster_category, hazard_type, severity_level, geometry_type, corridor_coordinates)
+      VALUES ($id, $name, $lat, $lng, $radius, $category, $type, $severity, $geomType, $corridorCoords)
     `);
     
     for (const h of hazardsList) {
+      const serializedCoords = h.corridor_coordinates
+        ? (typeof h.corridor_coordinates === 'string'
+            ? h.corridor_coordinates
+            : JSON.stringify(h.corridor_coordinates))
+        : null;
       stmt.executeSync({
         $id: h.id,
         $name: h.name || 'Hazard Zone',
@@ -340,7 +352,9 @@ export function saveHazards(hazardsList) {
         $radius: parseFloat(h.radius_meters),
         $category: h.disaster_category || 'natural',
         $type: h.hazard_type || 'flood',
-        $severity: h.severity_level || 'medium'
+        $severity: h.severity_level || 'medium',
+        $geomType: h.geometry_type ?? 'circle',
+        $corridorCoords: serializedCoords,
       });
     }
     stmt.finalizeSync();
@@ -356,7 +370,7 @@ export function saveHazards(hazardsList) {
 export function getOfflineHazards() {
   if (!db) return [];
   try {
-    return db.getAllSync('SELECT id, name, lat AS latitude, lng AS longitude, radius AS radius_meters, disaster_category, hazard_type, severity_level, 1 AS is_active FROM hazards');
+    return db.getAllSync('SELECT id, name, lat AS latitude, lng AS longitude, radius AS radius_meters, disaster_category, hazard_type, severity_level, geometry_type, corridor_coordinates, 1 AS is_active FROM hazards');
   } catch (e) {
     console.error('Error fetching offline hazards:', e);
     return [];
@@ -536,21 +550,29 @@ export function saveHazardsExtended(hazardsList) {
 
     db.execSync('DELETE FROM hazards');
     const stmt = db.prepareSync(
-      'INSERT INTO hazards (id, lat, lng, radius, geometry_type, corridor_coordinates, hazard_type, severity_level) VALUES ($id, $lat, $lng, $radius, $geomType, $corridorCoords, $type, $severity)'
+      'INSERT INTO hazards (id, name, lat, lng, radius, disaster_category, geometry_type, corridor_coordinates, hazard_type, severity_level) VALUES ($id, $name, $lat, $lng, $radius, $category, $geomType, $corridorCoords, $type, $severity)'
     );
     for (const h of hazardsList) {
+      const serializedCoords = h.corridor_coordinates
+        ? (typeof h.corridor_coordinates === 'string'
+            ? h.corridor_coordinates
+            : JSON.stringify(h.corridor_coordinates))
+        : null;
       stmt.executeSync({
         $id: h.id,
+        $name: h.name || 'Hazard Zone',
         $lat: parseFloat(h.latitude),
         $lng: parseFloat(h.longitude),
         $radius: parseFloat(h.radius_meters),
+        $category: h.disaster_category || 'natural',
         $geomType: h.geometry_type ?? 'circle',
-        $corridorCoords: h.corridor_coordinates ? JSON.stringify(h.corridor_coordinates) : null,
+        $corridorCoords: serializedCoords,
         $type: h.hazard_type ?? 'flood',
         $severity: h.severity_level ?? 'medium',
       });
     }
     stmt.finalizeSync();
+    markCacheSynced('hazards');
   } catch (e) {
     console.error('Error saving extended hazards to SQLite:', e);
   }
@@ -563,7 +585,7 @@ export function getOfflineHazardsExtended() {
   if (!db) return [];
   try {
     return db.getAllSync(
-      'SELECT id, lat AS latitude, lng AS longitude, radius AS radius_meters, geometry_type, corridor_coordinates, hazard_type, severity_level, 1 AS is_active FROM hazards'
+      'SELECT id, name, lat AS latitude, lng AS longitude, radius AS radius_meters, disaster_category, geometry_type, corridor_coordinates, hazard_type, severity_level, 1 AS is_active FROM hazards'
     );
   } catch {
     // Fallback to basic schema

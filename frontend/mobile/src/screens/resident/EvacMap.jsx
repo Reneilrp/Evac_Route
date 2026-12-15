@@ -445,7 +445,6 @@ export default function EvacMap({ navigation, route }) {
   useEffect(() => {
     if (hazardsData) {
       saveHazardsExtended(hazardsData);
-      saveHazards(hazardsData);
       setTimeout(() => {
         setCacheSyncStatus(getCacheSyncStatus());
         setOfflineHazards(hazardsData);

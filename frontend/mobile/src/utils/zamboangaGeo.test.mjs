@@ -11,6 +11,16 @@ import {
   buildHazardGeoJSONFeature,
   getHazardColor,
   getNearestBarangay,
+  parseHazardCoordinates,
+  isPointInPolygon,
+  distancePointToSegmentMeters,
+  distancePointToPolylineMeters,
+  distancePointToPolygonEdgeMeters,
+  doSegmentsIntersect,
+  doesSegmentIntersectPolygon,
+  getHazardBoundingBox,
+  isPointInHazard,
+  doesSegmentIntersectHazard,
 } from './zamboangaGeo.js';
 
 console.log('🧪 Starting Zamboanga Geo & Emulator Clamping Tests...\n');
@@ -134,5 +144,90 @@ const landslideFeature = buildHazardGeoJSONFeature({ id: 92, latitude: 6.92, lon
 assert.strictEqual(landslideFeature.properties.hazard_color, '#8B4513', 'Landslide feature should have brown color');
 assert.strictEqual(landslideFeature.properties.hazard_fill_color, 'rgba(139, 69, 19, 0.28)', 'Landslide feature should have brown fill');
 console.log('✅ Hazard colors correctly mapped: Flood = Blue, Fire = Red, Landslide = Brown.\n');
+
+// 8. Testing Area Perimeter GeoJSON, Auto-Close & Unified Hazard Predicates
+console.log('⬠ 8. Testing Area Perimeter geometry, road corridor precision & polygon intersection...');
+const openPerimeterRing = [
+  [122.070, 6.920],
+  [122.074, 6.920],
+  [122.074, 6.924],
+  [122.070, 6.924],
+];
+const perimeterHazard = {
+  id: 501,
+  name: 'Tetuan Flooded Block',
+  latitude: 6.922,
+  longitude: 122.072,
+  radius_meters: 250,
+  hazard_type: 'flood',
+  severity_level: 'high',
+  geometry_type: 'perimeter',
+  corridor_coordinates: JSON.stringify(openPerimeterRing),
+};
+
+const perimeterFeature = buildHazardGeoJSONFeature(perimeterHazard);
+assert.strictEqual(perimeterFeature.geometry.type, 'Polygon', 'Perimeter must render as GeoJSON Polygon, not LineString');
+assert.strictEqual(perimeterFeature.properties.geometry_type, 'perimeter', 'Feature geometry_type must stay perimeter');
+assert.strictEqual(perimeterFeature.geometry.coordinates[0].length, 5, 'Open 4-vertex perimeter ring must be auto-closed to 5 coordinates');
+assert.deepStrictEqual(
+  perimeterFeature.geometry.coordinates[0][0],
+  perimeterFeature.geometry.coordinates[0][4],
+  'First and last ring vertices must match'
+);
+
+// Point inside vs 50m outside (buffer 0 vs buffer 100)
+assert.strictEqual(isPointInHazard([122.072, 6.922], perimeterHazard, 0), true, 'Interior point must be inside perimeter');
+assert.strictEqual(isPointInHazard([122.07445, 6.922], perimeterHazard, 0), false, 'Point ~50m outside edge must not be inside perimeter with 0 buffer');
+assert.strictEqual(isPointInHazard([122.07445, 6.922], perimeterHazard, 100), true, 'Point ~50m outside edge must match with 100m buffer');
+
+// Long segment with BOTH endpoints outside perimeter piercing straight through middle
+assert.strictEqual(
+  doesSegmentIntersectHazard([122.065, 6.922], [122.080, 6.922], perimeterHazard, 0),
+  true,
+  'Long segment piercing perimeter must be detected as intersecting'
+);
+assert.strictEqual(
+  doesSegmentIntersectHazard([122.065, 6.930], [122.080, 6.930], perimeterHazard, 0),
+  false,
+  'Disjoint segment must not intersect perimeter'
+);
+
+// Road corridor: must check distance to polyline, NOT bogus circle of radius_meters (length)
+const corridorHazard = {
+  id: 502,
+  name: 'Flooded Highway Stretch',
+  latitude: 6.920,
+  longitude: 122.070,
+  radius_meters: 400, // length of corridor, NOT a 400m radial circle!
+  hazard_type: 'flood',
+  severity_level: 'high',
+  geometry_type: 'road_corridor',
+  corridor_coordinates: [
+    [122.070, 6.920],
+    [122.0736, 6.920],
+  ],
+};
+assert.strictEqual(isPointInHazard([122.0718, 6.92008], corridorHazard, 0), true, 'Point ~9m off road corridor must be inside');
+assert.strictEqual(
+  isPointInHazard([122.070, 6.9209], corridorHazard, 0),
+  false,
+  'Point ~100m away from road corridor start must NOT be blocked by bogus 400m circle'
+);
+
+// Circle hazard check
+const circleHazard = {
+  id: 503,
+  latitude: 6.920,
+  longitude: 122.070,
+  radius_meters: 100,
+  geometry_type: 'circle',
+};
+assert.strictEqual(isPointInHazard([122.0704, 6.920], circleHazard, 0), true, 'Point within circle radius must match');
+assert.strictEqual(isPointInHazard([122.073, 6.920], circleHazard, 0), false, 'Point outside circle radius must not match');
+
+// Bounding box sanity
+const pBox = getHazardBoundingBox(perimeterHazard, 0);
+assert.ok(pBox.minLng <= 122.070 && pBox.maxLng >= 122.074 && pBox.minLat <= 6.920 && pBox.maxLat >= 6.924);
+console.log('✅ Area Perimeter GeoJSON, road corridor precision & polygon predicates verified.\n');
 
 console.log('🎉 ALL ZAMBOANGA GEO & EMULATOR CLAMPING TESTS PASSED!');

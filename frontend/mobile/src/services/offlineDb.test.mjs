@@ -146,7 +146,38 @@ const extendedCached = getOfflineHazardsExtended();
 assert.strictEqual(extendedCached.length, 1);
 assert.strictEqual(extendedCached[0].geometry_type, 'corridor');
 assert.ok(extendedCached[0].corridor_coordinates.includes('122.071'));
-console.log('✅ Extended hazard corridors and GeoJSON properties verified.\n');
+
+// 5b. Area Perimeter Caching via saveHazards must NOT wipe geometry_type or corridor_coordinates
+const perimeterRing = [
+  [122.070, 6.920],
+  [122.074, 6.920],
+  [122.074, 6.924],
+  [122.070, 6.924],
+  [122.070, 6.920],
+];
+saveHazards([
+  {
+    id: 302,
+    name: 'Tetuan Area Perimeter',
+    latitude: 6.922,
+    longitude: 122.072,
+    radius_meters: 280,
+    geometry_type: 'perimeter',
+    corridor_coordinates: perimeterRing,
+    disaster_category: 'natural',
+    hazard_type: 'flood',
+    severity_level: 'high',
+  },
+]);
+const restoredPerimeters = getOfflineHazards();
+assert.strictEqual(restoredPerimeters.length, 1);
+assert.strictEqual(restoredPerimeters[0].geometry_type, 'perimeter', 'saveHazards must preserve geometry_type');
+assert.ok(
+  typeof restoredPerimeters[0].corridor_coordinates === 'string' &&
+    restoredPerimeters[0].corridor_coordinates.includes('122.074'),
+  'saveHazards must preserve corridor_coordinates JSON for perimeter hazards'
+);
+console.log('✅ Extended hazard corridors and perimeter GeoJSON persistence verified.\n');
 
 // 6. Dynamic Road Network Sync from API
 console.log('🌐 6. Testing dynamic road network synchronization from API...');

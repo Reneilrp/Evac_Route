@@ -263,9 +263,10 @@ export function getHazardColor(hazardType, opacity = 1) {
 }
 
 /**
- * Builds the appropriate 2-Mode GeoJSON Feature for a hazard:
+ * Builds the appropriate 3-Mode GeoJSON Feature for a hazard:
  * - Mode 1 ('circle', default): Polygon circle radius
  * - Mode 2 ('road_corridor'): LineString snapped along the road/navigation path
+ * - Mode 3 ('perimeter'): Road-snapped Polygon exterior ring
  */
 export function buildHazardGeoJSONFeature(hazard, extraProperties = {}) {
   if (!hazard) return null;
@@ -273,18 +274,16 @@ export function buildHazardGeoJSONFeature(hazard, extraProperties = {}) {
   const lat = parseFloat(hazard.latitude);
   const radius = parseFloat(hazard.radius_meters || 50);
 
-  let parsedCorridor = hazard.corridor_coordinates;
-  if (typeof parsedCorridor === 'string') {
-    try {
-      parsedCorridor = JSON.parse(parsedCorridor);
-    } catch {
-      parsedCorridor = null;
-    }
-  }
+  const parsedCoords = parseHazardCoordinates(hazard);
+  const isPerimeter =
+    hazard.geometry_type === 'perimeter' &&
+    Array.isArray(parsedCoords) &&
+    parsedCoords.length >= 4;
 
   const isRoadCorridor =
-    hazard.geometry_type === 'road_corridor' ||
-    (Array.isArray(parsedCorridor) && parsedCorridor.length >= 2);
+    !isPerimeter &&
+    (hazard.geometry_type === 'road_corridor' ||
+      (hazard.geometry_type !== 'perimeter' && Array.isArray(parsedCoords) && parsedCoords.length >= 2));
 
   const hazardType = (hazard.hazard_type ?? 'hazard').toString().toLowerCase();
   const lineColor = extraProperties.lineColor || getHazardColor(hazardType, 1);
@@ -296,17 +295,274 @@ export function buildHazardGeoJSONFeature(hazard, extraProperties = {}) {
     radius,
     hazard_type: hazardType,
     severity: (hazard.severity_level ?? hazard.severity ?? 'medium').toString().toLowerCase(),
-    geometry_type: isRoadCorridor ? 'road_corridor' : 'circle',
+    geometry_type: isPerimeter ? 'perimeter' : isRoadCorridor ? 'road_corridor' : 'circle',
     hazard_color: lineColor,
     hazard_fill_color: fillColor,
     lineColor,
     ...extraProperties,
   };
 
+  if (isPerimeter) {
+    return {
+      type: 'Feature',
+      properties: props,
+      geometry: {
+        type: 'Polygon',
+        coordinates: [parsedCoords],
+      },
+    };
+  }
   if (isRoadCorridor) {
-    return createHazardRoadCorridorLine([lng, lat], radius, props, parsedCorridor);
+    return createHazardRoadCorridorLine([lng, lat], radius, props, parsedCoords);
   }
   return createCirclePolygon([lng, lat], radius, 64, props);
+}
+
+// ============================================================================
+// Unified Hazard Geometry Predicates (Circle | Road Corridor | Area Perimeter)
+// ============================================================================
+
+function haversineMeters(lat1, lon1, lat2, lon2) {
+  const R = 6371e3;
+  const phi1 = (lat1 * Math.PI) / 180;
+  const phi2 = (lat2 * Math.PI) / 180;
+  const dPhi = ((lat2 - lat1) * Math.PI) / 180;
+  const dLambda = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dPhi / 2) * Math.sin(dPhi / 2) +
+    Math.cos(phi1) * Math.cos(phi2) * Math.sin(dLambda / 2) * Math.sin(dLambda / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export function parseHazardCoordinates(hazard) {
+  if (!hazard) return null;
+  let coords = hazard.corridor_coordinates;
+  if (typeof coords === 'string') {
+    try {
+      coords = JSON.parse(coords);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(coords) || coords.length === 0) return null;
+
+  const valid = [];
+  for (const pt of coords) {
+    if (Array.isArray(pt) && pt.length >= 2) {
+      const pLng = Number(pt[0]);
+      const pLat = Number(pt[1]);
+      if (Number.isFinite(pLng) && Number.isFinite(pLat)) {
+        valid.push([pLng, pLat]);
+      }
+    }
+  }
+
+  if (hazard.geometry_type === 'perimeter') {
+    let distinct = valid.length;
+    if (
+      distinct >= 2 &&
+      valid[0][0] === valid[distinct - 1][0] &&
+      valid[0][1] === valid[distinct - 1][1]
+    ) {
+      distinct--;
+    }
+    if (distinct < 3) return null;
+    const last = valid[valid.length - 1];
+    if (valid[0][0] !== last[0] || valid[0][1] !== last[1]) {
+      valid.push([valid[0][0], valid[0][1]]);
+    }
+    return valid;
+  }
+
+  return valid.length >= 2 ? valid : null;
+}
+
+export function isPointInPolygon(point, ring) {
+  if (!Array.isArray(point) || !Array.isArray(ring) || ring.length < 4) return false;
+  const [px, py] = point;
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const intersects =
+      (yi > py) !== (yj > py) &&
+      px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+export function distancePointToSegmentMeters(pt, a, b) {
+  if (!Array.isArray(pt) || !Array.isArray(a) || !Array.isArray(b)) return Infinity;
+  const [px, py] = pt;
+  const [ax, ay] = a;
+  const [bx, by] = b;
+  const cosLat = Math.cos((py * Math.PI) / 180);
+  const dx = (bx - ax) * cosLat;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  let t = 0;
+  if (lenSq > 1e-16) {
+    t = (((px - ax) * cosLat) * dx + (py - ay) * dy) / lenSq;
+    t = Math.max(0, Math.min(1, t));
+  }
+  const projLng = ax + t * (bx - ax);
+  const projLat = ay + t * (by - ay);
+  return haversineMeters(py, px, projLat, projLng);
+}
+
+export function distancePointToPolylineMeters(pt, coords) {
+  if (!Array.isArray(pt) || !Array.isArray(coords) || coords.length < 2) return Infinity;
+  let minDist = Infinity;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const d = distancePointToSegmentMeters(pt, coords[i], coords[i + 1]);
+    if (d < minDist) minDist = d;
+  }
+  return minDist;
+}
+
+export function distancePointToPolygonEdgeMeters(pt, ring) {
+  if (!Array.isArray(pt) || !Array.isArray(ring) || ring.length < 4) return Infinity;
+  if (isPointInPolygon(pt, ring)) return 0;
+  return distancePointToPolylineMeters(pt, ring);
+}
+
+function orientation2D(p, q, r) {
+  const val = (q[1] - p[1]) * (r[0] - q[0]) - (q[0] - p[0]) * (r[1] - q[1]);
+  if (Math.abs(val) < 1e-12) return 0;
+  return val > 0 ? 1 : 2;
+}
+
+function onSegment2D(p, q, r) {
+  return (
+    q[0] <= Math.max(p[0], r[0]) + 1e-12 &&
+    q[0] >= Math.min(p[0], r[0]) - 1e-12 &&
+    q[1] <= Math.max(p[1], r[1]) + 1e-12 &&
+    q[1] >= Math.min(p[1], r[1]) - 1e-12
+  );
+}
+
+export function doSegmentsIntersect(a1, a2, b1, b2) {
+  const o1 = orientation2D(a1, a2, b1);
+  const o2 = orientation2D(a1, a2, b2);
+  const o3 = orientation2D(b1, b2, a1);
+  const o4 = orientation2D(b1, b2, a2);
+  if (o1 !== o2 && o3 !== o4) return true;
+  if (o1 === 0 && onSegment2D(a1, b1, a2)) return true;
+  if (o2 === 0 && onSegment2D(a1, b2, a2)) return true;
+  if (o3 === 0 && onSegment2D(b1, a1, b2)) return true;
+  if (o4 === 0 && onSegment2D(b1, a2, b2)) return true;
+  return false;
+}
+
+export function doesSegmentIntersectPolygon(a, b, ring) {
+  if (!Array.isArray(a) || !Array.isArray(b) || !Array.isArray(ring) || ring.length < 4) {
+    return false;
+  }
+  if (isPointInPolygon(a, ring) || isPointInPolygon(b, ring)) {
+    return true;
+  }
+  for (let i = 0; i < ring.length - 1; i++) {
+    if (doSegmentsIntersect(a, b, ring[i], ring[i + 1])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getHazardBoundingBox(hazard, marginMeters = 0) {
+  const hLat = parseFloat(hazard?.latitude ?? hazard?.lat ?? 0);
+  const hLng = parseFloat(hazard?.longitude ?? hazard?.lng ?? 0);
+  const rad = parseFloat(hazard?.radius_meters ?? hazard?.radius ?? 100);
+  const cosLat = Math.cos((hLat * Math.PI) / 180);
+  const safeCos = cosLat > 0.01 ? cosLat : 1;
+
+  const parsed = parseHazardCoordinates(hazard);
+  const isPerimeter = hazard?.geometry_type === 'perimeter' && Array.isArray(parsed) && parsed.length >= 4;
+  const isCorridor = hazard?.geometry_type === 'road_corridor' && Array.isArray(parsed) && parsed.length >= 2;
+
+  if (isPerimeter || isCorridor) {
+    let minLng = Infinity;
+    let maxLng = -Infinity;
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    for (const [lng, lat] of parsed) {
+      if (lng < minLng) minLng = lng;
+      if (lng > maxLng) maxLng = lng;
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+    }
+    const pad = (isCorridor ? 25 : 0) + marginMeters;
+    const dLat = pad / 110540;
+    const dLng = pad / (111320 * safeCos);
+    return {
+      minLat: minLat - dLat,
+      maxLat: maxLat + dLat,
+      minLng: minLng - dLng,
+      maxLng: maxLng + dLng,
+    };
+  }
+
+  const totalRad = rad + marginMeters;
+  const dLat = totalRad / 110540;
+  const dLng = totalRad / (111320 * safeCos);
+  return {
+    minLat: hLat - dLat,
+    maxLat: hLat + dLat,
+    minLng: hLng - dLng,
+    maxLng: hLng + dLng,
+  };
+}
+
+export function isPointInHazard(pt, hazard, bufferMeters = 0) {
+  if (!Array.isArray(pt) || pt.length < 2 || !hazard) return false;
+  const parsed = hazard._parsedCoords !== undefined ? hazard._parsedCoords : parseHazardCoordinates(hazard);
+
+  if (hazard.geometry_type === 'perimeter' && Array.isArray(parsed) && parsed.length >= 4) {
+    if (isPointInPolygon(pt, parsed)) return true;
+    return bufferMeters > 0 && distancePointToPolygonEdgeMeters(pt, parsed) <= bufferMeters;
+  }
+
+  if (hazard.geometry_type === 'road_corridor' && Array.isArray(parsed) && parsed.length >= 2) {
+    return distancePointToPolylineMeters(pt, parsed) <= 25 + bufferMeters;
+  }
+
+  const hLat = parseFloat(hazard.latitude ?? hazard.lat ?? NaN);
+  const hLng = parseFloat(hazard.longitude ?? hazard.lng ?? NaN);
+  if (Number.isNaN(hLat) || Number.isNaN(hLng)) return false;
+  const rad = parseFloat(hazard.radius_meters ?? hazard.radius ?? 100);
+  return haversineMeters(pt[1], pt[0], hLat, hLng) <= rad + bufferMeters;
+}
+
+export function doesSegmentIntersectHazard(a, b, hazard, bufferMeters = 0) {
+  if (!Array.isArray(a) || !Array.isArray(b) || !hazard) return false;
+  const parsed = hazard._parsedCoords !== undefined ? hazard._parsedCoords : parseHazardCoordinates(hazard);
+
+  if (hazard.geometry_type === 'perimeter' && Array.isArray(parsed) && parsed.length >= 4) {
+    if (doesSegmentIntersectPolygon(a, b, parsed)) return true;
+    if (bufferMeters > 0) {
+      const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      return (
+        distancePointToPolygonEdgeMeters(a, parsed) <= bufferMeters ||
+        distancePointToPolygonEdgeMeters(mid, parsed) <= bufferMeters ||
+        distancePointToPolygonEdgeMeters(b, parsed) <= bufferMeters
+      );
+    }
+    return false;
+  }
+
+  const segDist = haversineMeters(a[1], a[0], b[1], b[0]);
+  const numSteps = Math.max(2, Math.ceil(segDist / 20));
+  for (let step = 0; step <= numSteps; step++) {
+    const t = step / numSteps;
+    const sample = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    if (isPointInHazard(sample, hazard, bufferMeters)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Zamboanga City Centroid Coordinates by Barangay
