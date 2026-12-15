@@ -7,7 +7,7 @@
  * - Strictly detours around truly impassable barriers (severity === 'critical', collapsed structures, downed high-voltage wires, armed siege).
  */
 
-import { calculateOfflineRoute } from './astarRouter.js';
+import { calculateOfflineRoute, trimSelfRetracingSpurs } from './astarRouter.js';
 import {
   parseHazardCoordinates,
   getHazardBoundingBox,
@@ -235,73 +235,124 @@ export async function fetchTacticalRescueRoute(
   // 1. Try Mapbox Driving with critical obstacles excluded (passable floods are NOT excluded!)
   if (token) {
     try {
-      let url = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true${excludeParam}&access_token=${token}`;
+      let url = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&alternatives=true${excludeParam}&access_token=${token}`;
       let data = await fetchJsonWithTimeout(url);
 
       // If strict multi-exclusion fails to find any route, retry with center-only exclusions
       if ((!data.routes || data.routes.length === 0) && excludeParam && enRouteObstacles.length > 0) {
         const centerOnly = enRouteObstacles.slice(0, 3).map(h => `point(${parseFloat(h.longitude).toFixed(6)} ${parseFloat(h.latitude).toFixed(6)})`).join(',');
-        url = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&exclude=${encodeURIComponent(centerOnly)}&access_token=${token}`;
+        url = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&alternatives=true&exclude=${encodeURIComponent(centerOnly)}&access_token=${token}`;
         data = await fetchJsonWithTimeout(url);
       }
 
       // If still no route due to over-restrictive exclusion, try unconstrained driving route
       if ((!data.routes || data.routes.length === 0)) {
-        const cleanUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&access_token=${token}`;
+        const cleanUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&alternatives=true&access_token=${token}`;
         const cleanData = await fetchJsonWithTimeout(cleanUrl);
         if (cleanData.code === 'Ok' && cleanData.routes && cleanData.routes.length > 0) {
           data = cleanData;
         }
       }
 
-      // Verify EVERY candidate Mapbox rescue route (even ones returned under excludeParam)
-      // against ALL non-target impassable obstacles so no route slices between sampled exclude points
+      // Verify EVERY candidate Mapbox rescue route (including alternatives) against ALL non-target
+      // impassable obstacles so no route slices between sampled exclude points
       if (data.code === 'Ok' && data.routes && data.routes.length > 0 && enRouteObstacles.length > 0) {
-        const rawCoords = data.routes[0].geometry.coordinates;
+        const sortedAlternatives = [...data.routes].sort((a, b) => (a.distance || 0) - (b.distance || 0));
+        let clearAlternative = null;
         let hitObstacle = null;
-        for (let i = 0; i < rawCoords.length - 1; i++) {
-          for (const obs of enRouteObstacles) {
-            if (doesSegmentIntersectHazard(rawCoords[i], rawCoords[i + 1], obs, 15)) {
-              hitObstacle = obs;
-              break;
+
+        for (const alt of sortedAlternatives) {
+          const rawCoords = alt.geometry?.coordinates || [];
+          let altHit = null;
+          for (let i = 0; i < rawCoords.length - 1; i++) {
+            for (const obs of enRouteObstacles) {
+              if (doesSegmentIntersectHazard(rawCoords[i], rawCoords[i + 1], obs, 10)) {
+                altHit = obs;
+                break;
+              }
             }
+            if (altHit) break;
           }
-          if (hitObstacle) break;
+          if (!altHit) {
+            clearAlternative = alt;
+            break;
+          }
+          if (!hitObstacle) hitObstacle = altHit;
         }
 
-        if (hitObstacle) {
-          const bbox = getHazardBoundingBox(hitObstacle, 90);
-          const obsLng = (bbox.minLng + bbox.maxLng) / 2;
-          const obsLat = (bbox.minLat + bbox.maxLat) / 2;
-          const midLat = (startCoord[1] + endCoord[1]) / 2;
-          const midLng = (startCoord[0] + endCoord[0]) / 2;
-          let dx = midLng - obsLng;
-          let dy = midLat - obsLat;
-          let len = Math.sqrt(dx * dx + dy * dy);
-          if (len < 0.0001) {
-            dx = -(endCoord[1] - startCoord[1]);
-            dy = endCoord[0] - startCoord[0];
-            len = Math.sqrt(dx * dx + dy * dy) || 1;
+        if (clearAlternative) {
+          data = { ...data, routes: [clearAlternative] };
+        } else if (hitObstacle) {
+          const queryRescueDetourRing = async (clearanceMeters, scale) => {
+            const bbox = getHazardBoundingBox(hitObstacle, clearanceMeters);
+            const obsLng = (bbox.minLng + bbox.maxLng) / 2;
+            const obsLat = (bbox.minLat + bbox.maxLat) / 2;
+            const cosLat = Math.cos((obsLat * Math.PI) / 180) || 1;
+            const vx = (endCoord[0] - startCoord[0]) * cosLat;
+            const vy = endCoord[1] - startCoord[1];
+            const vLen = Math.hypot(vx, vy) || 1;
+            const px = -vy / vLen;
+            const py = vx / vLen;
+            const minHalfDeg = Math.max(0.001, clearanceMeters / 111320);
+            const halfLng = Math.max(minHalfDeg, (bbox.maxLng - bbox.minLng) / 2);
+            const halfLat = Math.max(minHalfDeg, (bbox.maxLat - bbox.minLat) / 2);
+
+            const detourPoints = [
+              [obsLng + px * halfLng * scale, obsLat + py * halfLat * scale],
+              [obsLng - px * halfLng * scale, obsLat - py * halfLat * scale],
+            ];
+
+            const detourResponses = await Promise.all(
+              detourPoints.map(async (dp) => {
+                try {
+                  const detourUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${dp[0].toFixed(6)},${dp[1].toFixed(6)};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&alternatives=true${excludeParam}&access_token=${token}`;
+                  return await fetchJsonWithTimeout(detourUrl);
+                } catch {
+                  return null;
+                }
+              })
+            );
+
+            const found = [];
+            for (const detourData of detourResponses) {
+              if (detourData?.code === 'Ok' && detourData.routes?.length > 0) {
+                for (const cand of detourData.routes) {
+                  const trimmed = trimSelfRetracingSpurs(cand.geometry.coordinates);
+                  let stillHits = false;
+                  for (let i = 0; i < trimmed.length - 1; i++) {
+                    if (enRouteObstacles.some((obs) => doesSegmentIntersectHazard(trimmed[i], trimmed[i + 1], obs, 10))) {
+                      stillHits = true;
+                      break;
+                    }
+                  }
+                  if (!stillHits) {
+                    found.push({
+                      ...cand,
+                      geometry: { ...cand.geometry, coordinates: trimmed },
+                    });
+                  }
+                }
+              }
+            }
+            return found;
+          };
+
+          // Ring 1 (nearby parallel roads ~120m) -> Ring 2 (outer parallel arterials ~300m)
+          let cleanRescueCandidates = await queryRescueDetourRing(120, 1.15);
+          if (cleanRescueCandidates.length === 0) {
+            cleanRescueCandidates = await queryRescueDetourRing(300, 1.25);
           }
 
-          const halfLng = Math.max(0.0008, (bbox.maxLng - bbox.minLng) / 2);
-          const halfLat = Math.max(0.0008, (bbox.maxLat - bbox.minLat) / 2);
-          const detourPoint = [
-            obsLng + (dx / len) * halfLng * 1.15,
-            obsLat + (dy / len) * halfLat * 1.15,
-          ];
-
-          const detourUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${startCoord[0]},${startCoord[1]};${detourPoint[0].toFixed(6)},${detourPoint[1].toFixed(6)};${endCoord[0]},${endCoord[1]}?geometries=geojson&overview=full&steps=true&access_token=${token}`;
-          const detourData = await fetchJsonWithTimeout(detourUrl);
-          if (detourData.code === 'Ok' && detourData.routes && detourData.routes.length > 0) {
-            data = detourData;
+          if (cleanRescueCandidates.length > 0) {
+            cleanRescueCandidates.sort((a, b) => (a.distance || 0) - (b.distance || 0));
+            data = { ...data, routes: [cleanRescueCandidates[0]] };
           }
         }
       }
 
       if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
         const route = data.routes[0];
-        const rawSteps = route.legs?.[0]?.steps || [];
+        const rawSteps = (route.legs || []).flatMap((l) => l.steps || []);
         const steps = rawSteps.map((s) => ({
           name: s.name || '',
           instruction: (s.maneuver?.instruction || 'Proceed forward')
@@ -315,7 +366,7 @@ export async function fetchTacticalRescueRoute(
           lanes: s.intersections?.[0]?.lanes || null,
         }));
 
-        const coordinates = route.geometry.coordinates;
+        const coordinates = trimSelfRetracingSpurs(route.geometry.coordinates);
 
         // Check if route traverses any passable flood zones (shape-aware across circle/corridor/perimeter)
         const penetratedFloods = [];

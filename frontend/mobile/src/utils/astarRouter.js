@@ -122,103 +122,146 @@ function buildHazardExcludePoints(h) {
   return pts;
 }
 
-function pushPointOutsideHazard(pt, h) {
-  const parsed = parseHazardCoordinates(h);
-  if (h.geometry_type === 'perimeter' && Array.isArray(parsed) && parsed.length >= 4) {
-    // Project onto nearest polygon edge and push +40m outward away from centroid
-    const uniqueVerts = parsed.slice(0, parsed.length - 1);
-    let cx = 0;
-    let cy = 0;
-    for (const [vx, vy] of uniqueVerts) {
-      cx += vx;
-      cy += vy;
-    }
-    cx /= uniqueVerts.length;
-    cy /= uniqueVerts.length;
+/**
+ * Removes dead-end cul-de-sac spurs and micro-loops (e.g., when a synthetic detour
+ * waypoint forces Mapbox to turn down a side alley and immediately return to the
+ * exact same street junction). Preserves 100% verbatim real-road vertices only.
+ */
+export function trimSelfRetracingSpurs(coords, maxLoopMeters = 900) {
+  if (!Array.isArray(coords) || coords.length < 4) return coords || [];
 
-    let bestProj = parsed[0];
-    let minD = Infinity;
-    const cosLat = Math.cos((pt[1] * Math.PI) / 180) || 1;
-    for (let i = 0; i < parsed.length - 1; i++) {
-      const a = parsed[i];
-      const b = parsed[i + 1];
-      const dx = (b[0] - a[0]) * cosLat;
-      const dy = b[1] - a[1];
-      const lenSq = dx * dx + dy * dy;
-      let t = 0;
-      if (lenSq > 1e-16) {
-        t = Math.max(0, Math.min(1, (((pt[0] - a[0]) * cosLat) * dx + (pt[1] - a[1]) * dy) / lenSq));
-      }
-      const proj = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
-      const d = getDistanceMeters(pt[1], pt[0], proj[1], proj[0]);
-      if (d < minD) {
-        minD = d;
-        bestProj = proj;
+  const result = [];
+  let i = 0;
+  while (i < coords.length) {
+    let bestJump = -1;
+    let loopLen = 0;
+
+    for (let j = i + 1; j < coords.length; j++) {
+      loopLen += getDistanceMeters(
+        coords[j - 1][1],
+        coords[j - 1][0],
+        coords[j][1],
+        coords[j][0]
+      );
+      if (loopLen > maxLoopMeters) break;
+
+      if (j > i + 1) {
+        const returnDist = getDistanceMeters(
+          coords[i][1],
+          coords[i][0],
+          coords[j][1],
+          coords[j][0]
+        );
+        // Never collapse the entire route from start to destination
+        const isFullRoute = i === 0 && j === coords.length - 1;
+        if (!isFullRoute && returnDist <= 18) {
+          bestJump = j;
+        }
       }
     }
 
-    let outDx = bestProj[0] - cx;
-    let outDy = bestProj[1] - cy;
-    let outLen = Math.hypot(outDx * cosLat, outDy);
-    if (outLen < 1e-9) {
-      outDx = 1;
-      outDy = 0;
-      outLen = 1;
+    result.push(coords[i]);
+    if (bestJump !== -1) {
+      i = bestJump + 1;
+    } else {
+      i += 1;
     }
-    const pushMeters = 40;
-    const dLat = (pushMeters / 110540) * (outDy / outLen);
-    const dLng = (pushMeters / (111320 * cosLat)) * ((outDx * cosLat) / outLen);
-    return [bestProj[0] + dLng, bestProj[1] + dLat];
   }
 
-  const hLat = parseFloat(h.latitude);
-  const hLng = parseFloat(h.longitude);
-  const rad = parseFloat(h.radius_meters || 150);
-  const dLat = pt[1] - hLat;
-  const dLng = pt[0] - hLng;
-  let angle = Math.atan2(dLat, dLng);
-  if (isNaN(angle)) angle = 0;
-  const safeRad = h.geometry_type === 'road_corridor' ? 65 : rad + 50;
-  const deltaLat = (safeRad / 111320) * Math.sin(angle);
-  const cosLat = Math.cos((hLat * Math.PI) / 180);
-  const deltaLng = (safeRad / (111320 * (cosLat > 0 ? cosLat : 1))) * Math.cos(angle);
-  return [hLng + deltaLng, hLat + deltaLat];
+  // Ensure exact destination vertex is retained
+  const origLast = coords[coords.length - 1];
+  const resLast = result[result.length - 1];
+  if (origLast && resLast && (origLast[0] !== resLast[0] || origLast[1] !== resLast[1])) {
+    result.push(origLast);
+  }
+
+  return result;
+}
+
+function buildPerpendicularDetourWaypoints(origin, dest, hazard, clearanceMeters = 140, scale = 1.15) {
+  const bbox = getHazardBoundingBox(hazard, clearanceMeters);
+  const hLng = (bbox.minLng + bbox.maxLng) / 2;
+  const hLat = (bbox.minLat + bbox.maxLat) / 2;
+  const cosLat = Math.cos((hLat * Math.PI) / 180) || 1;
+
+  // Direction vector origin -> dest in local meters
+  const vx = (dest[0] - origin[0]) * cosLat;
+  const vy = dest[1] - origin[1];
+  const vLen = Math.hypot(vx, vy) || 1;
+
+  // Unit perpendicular vectors (left & right of travel axis)
+  const px = -vy / vLen;
+  const py = vx / vLen;
+
+  const minHalfDeg = Math.max(0.0012, clearanceMeters / 111320);
+  const halfLng = Math.max(minHalfDeg, (bbox.maxLng - bbox.minLng) / 2);
+  const halfLat = Math.max(minHalfDeg, (bbox.maxLat - bbox.minLat) / 2);
+
+  return [
+    [hLng + px * halfLng * scale, hLat + py * halfLat * scale],
+    [hLng - px * halfLng * scale, hLat - py * halfLat * scale],
+  ];
 }
 
 /**
- * Fetches real-time Polyline Road-Snapped Route from Mapbox Directions API.
- * Ensures turn-by-turn road curves, highways, and street geometry fit precisely on Mapbox vector maps.
+ * Scores a real-road polyline against active hazards using the same hazard-penalty model
+ * as offline A*, so if the nearest road has a hazard penalty, the 2nd nearest clear road wins.
  */
-function sanitizePathFromHazards(pathCoords, activeHazards, mode = 'pedestrian', exemptKeys = new Set()) {
-  if (!activeHazards || activeHazards.length === 0 || !pathCoords || pathCoords.length < 2) {
-    return pathCoords;
+export function scoreRoadPathAgainstHazards(
+  coords,
+  distanceMeters,
+  activeHazards,
+  mode = 'pedestrian',
+  enclosingKeys = new Set()
+) {
+  const baseDist = Number.isFinite(distanceMeters) && distanceMeters > 0 ? distanceMeters : 1;
+  if (!Array.isArray(coords) || coords.length < 2 || !Array.isArray(activeHazards) || activeHazards.length === 0) {
+    return { impassableHazard: null, penalizedHazard: null, penaltyMultiplier: 1, effectiveCost: baseDist };
   }
 
-  const blockHazards = activeHazards.filter(
-    (h) => !exemptKeys.has(h.id ?? h) && isHazardImpassableForMode(h, mode)
-  );
-  if (blockHazards.length === 0) return pathCoords;
+  let impassableHazard = null;
+  let penalizedHazard = null;
+  let penaltyMultiplier = 1;
 
-  const cleanCoords = [];
-  for (let i = 0; i < pathCoords.length; i++) {
-    const pt = pathCoords[i];
-    let insideHazard = null;
+  for (const h of activeHazards) {
+    if (!h || enclosingKeys.has(h.id ?? h)) continue;
+    const isImpassable = isHazardImpassableForMode(h, mode);
+    const bufferMeters = isImpassable ? 10 : 5;
 
-    for (const h of blockHazards) {
-      if (isPointInHazard(pt, h, 10)) {
-        insideHazard = h;
+    let intersects = false;
+    for (let i = 0; i < coords.length - 1; i++) {
+      if (doesSegmentIntersectHazard(coords[i], coords[i + 1], h, bufferMeters)) {
+        intersects = true;
         break;
       }
     }
+    if (!intersects) continue;
 
-    if (!insideHazard) {
-      cleanCoords.push(pt);
+    if (isImpassable) {
+      if (!impassableHazard) impassableHazard = h;
+      penaltyMultiplier = 99999;
     } else {
-      cleanCoords.push(pushPointOutsideHazard(pt, insideHazard));
+      if (!penalizedHazard) penalizedHazard = h;
+      const basePenalty = computeSingleHazardCost(
+        {
+          ...h,
+          hazard_type: (h.hazard_type || 'flood').toLowerCase(),
+          severity_level: (h.severity_level || 'medium').toLowerCase(),
+          enclosesOrigin: false,
+        },
+        mode
+      );
+      const effectiveMult = h.geometry_type === 'perimeter' ? Math.max(2.5, basePenalty) : Math.max(1.8, basePenalty);
+      penaltyMultiplier = Math.max(penaltyMultiplier, effectiveMult);
     }
   }
 
-  return cleanCoords;
+  return {
+    impassableHazard,
+    penalizedHazard,
+    penaltyMultiplier,
+    effectiveCost: impassableHazard ? Infinity : baseDist * penaltyMultiplier,
+  };
 }
 
 export async function fetchMapboxDirectionsRoute(userLocation, shelterLocation, mapboxToken, mode = 'pedestrian', hazards = []) {
@@ -244,115 +287,187 @@ export async function fetchMapboxDirectionsRoute(userLocation, shelterLocation, 
   let excludeParam = '';
   if (avoidHazards.length > 0) {
     const excludePoints = [];
-    for (const h of avoidHazards.slice(0, 3)) {
+    for (const h of avoidHazards.slice(0, 5)) {
       excludePoints.push(...buildHazardExcludePoints(h));
     }
 
     if (excludePoints.length > 0) {
-      excludeParam = `&exclude=${encodeURIComponent(excludePoints.slice(0, 10).join(','))}`;
+      excludeParam = `&exclude=${encodeURIComponent(excludePoints.slice(0, 25).join(','))}`;
     }
   }
 
-  // Mapbox Directions API only respects exclude parameter for driving & cycling profiles
-  let profile = mode === 'pedestrian' ? 'walking' : mode === '4_wheel' ? 'driving' : 'cycling';
-  if (excludeParam && profile === 'walking') {
+  // Mapbox Directions API only supports exclude=point(...) on the driving profile
+  let profile = mode === 'pedestrian' ? 'walking' : mode === '4_wheel' || mode === 'car' ? 'driving' : 'cycling';
+  if (excludeParam) {
     profile = 'driving';
   }
 
   // Helper to build Mapbox Directions API URL
-  const buildUrl = (waypoints, useProfile, excludeStr) => {
+  const buildUrl = (waypoints, useProfile, excludeStr, withAlternatives = false) => {
     const wpStr = waypoints.map(w => `${w[0]},${w[1]}`).join(';');
-    return `https://api.mapbox.com/directions/v5/mapbox/${useProfile}/${wpStr}?geometries=geojson&overview=full&steps=true${excludeStr}&access_token=${mapboxToken}`;
+    const altStr = withAlternatives ? '&alternatives=true' : '';
+    return `https://api.mapbox.com/directions/v5/mapbox/${useProfile}/${wpStr}?geometries=geojson&overview=full&steps=true${altStr}${excludeStr}&access_token=${mapboxToken}`;
+  };
+
+  const evaluateMapboxCandidates = (routes) => {
+    const evaluated = [];
+    for (const cand of routes || []) {
+      const rawCoords = cand?.geometry?.coordinates;
+      if (!Array.isArray(rawCoords) || rawCoords.length < 2) continue;
+      const trimmedCoords = trimSelfRetracingSpurs(rawCoords);
+      const score = scoreRoadPathAgainstHazards(
+        trimmedCoords,
+        cand.distance || 0,
+        activeHazards,
+        mode,
+        enclosingKeys
+      );
+      evaluated.push({
+        route: {
+          ...cand,
+          geometry: { ...cand.geometry, coordinates: trimmedCoords },
+        },
+        score,
+      });
+    }
+    return evaluated;
   };
 
   try {
-    let url = buildUrl([userLocation, shelterLocation], profile, excludeParam);
-    let res = await fetch(url);
-    let data = await res.json();
+    // Pass 1: Fetch direct real-road route + Mapbox alternatives with hazard exclusions
+    const initialUrl = buildUrl([userLocation, shelterLocation], profile, excludeParam, true);
+    const initialRes = await fetch(initialUrl);
+    let initialData = await initialRes.json();
 
-    // Check if initial route cuts inside any non-enclosing impassable hazard (circle, perimeter, or road_corridor)
-    if (data.code === 'Ok' && data.routes && data.routes.length > 0 && avoidHazards.length > 0) {
-      const coords = data.routes[0].geometry.coordinates;
-      let intersectedHazard = null;
+    // If strict multi-point exclusion returns NoRoute, retry with center-only exclusions
+    // (or unconstrained probe strictly to identify which hazard blocks the corridor)
+    if (
+      (initialData?.code !== 'Ok' || !Array.isArray(initialData.routes) || initialData.routes.length === 0) &&
+      avoidHazards.length > 0
+    ) {
+      const centerOnlyPoints = avoidHazards
+        .slice(0, 5)
+        .map((h) => `point(${parseFloat(h.longitude).toFixed(6)} ${parseFloat(h.latitude).toFixed(6)})`);
+      const centerExcludeParam = centerOnlyPoints.length > 0
+        ? `&exclude=${encodeURIComponent(centerOnlyPoints.join(','))}`
+        : '';
 
-      for (let i = 0; i < coords.length - 1; i++) {
-        for (const h of avoidHazards) {
-          if (doesSegmentIntersectHazard(coords[i], coords[i + 1], h, 15)) {
-            intersectedHazard = h;
-            break;
-          }
-        }
-        if (intersectedHazard) break;
+      if (centerExcludeParam && centerExcludeParam !== excludeParam) {
+        const retryRes = await fetch(buildUrl([userLocation, shelterLocation], profile, centerExcludeParam, true));
+        initialData = await retryRes.json();
       }
 
-      // If initial route cuts inside impassable hazard, calculate a tangent detour waypoint outside its bounds
-      if (intersectedHazard) {
-        const bbox = getHazardBoundingBox(intersectedHazard, 120);
-        const hLng = (bbox.minLng + bbox.maxLng) / 2;
-        const hLat = (bbox.minLat + bbox.maxLat) / 2;
-        const midLat = (userLocation[1] + shelterLocation[1]) / 2;
-        const midLng = (userLocation[0] + shelterLocation[0]) / 2;
-        let dx = midLng - hLng;
-        let dy = midLat - hLat;
-        let len = Math.sqrt(dx * dx + dy * dy);
-        if (len < 0.0001) {
-          // Perpendicular to user -> shelter vector
-          dx = -(shelterLocation[1] - userLocation[1]);
-          dy = shelterLocation[0] - userLocation[0];
-          len = Math.sqrt(dx * dx + dy * dy) || 1;
-        }
+      if (initialData?.code !== 'Ok' || !Array.isArray(initialData.routes) || initialData.routes.length === 0) {
+        const probeRes = await fetch(buildUrl([userLocation, shelterLocation], profile, '', true));
+        initialData = await probeRes.json();
+      }
+    }
 
-        const halfLng = Math.max(0.001, (bbox.maxLng - bbox.minLng) / 2);
-        const halfLat = Math.max(0.001, (bbox.maxLat - bbox.minLat) / 2);
-        const detourWaypoint = [
-          hLng + (dx / len) * halfLng * 1.15,
-          hLat + (dy / len) * halfLat * 1.15,
-        ];
+    const cleanCandidates = [];
+    let intersectedHazard = null;
+    let penalizedHazard = null;
 
-        // Retain non-intersected hazard exclusions on detour re-fetch so detour doesn't clip a neighboring perimeter
-        const hitKey = intersectedHazard.id ?? intersectedHazard;
-        const remainingAvoid = avoidHazards.filter((h) => (h.id ?? h) !== hitKey);
-        const remainingExcludes = [];
-        for (const rh of remainingAvoid.slice(0, 3)) {
-          remainingExcludes.push(...buildHazardExcludePoints(rh));
-        }
-        const detourExcludeStr =
-          remainingExcludes.length > 0
-            ? `&exclude=${encodeURIComponent(remainingExcludes.slice(0, 10).join(','))}`
-            : '';
-
-        // Re-fetch Mapbox Directions API with detour waypoint outside hazard
-        const detourUrl = buildUrl([userLocation, detourWaypoint, shelterLocation], 'driving', detourExcludeStr);
-        const detourRes = await fetch(detourUrl);
-        const detourData = await detourRes.json();
-        if (detourData.code === 'Ok' && detourData.routes && detourData.routes.length > 0) {
-          data = detourData;
+    if (initialData?.code === 'Ok' && Array.isArray(initialData.routes) && initialData.routes.length > 0) {
+      const evaluated = evaluateMapboxCandidates(initialData.routes);
+      for (const item of evaluated) {
+        if (!item.score.impassableHazard) {
+          cleanCandidates.push(item);
+          if (!penalizedHazard && item.score.penalizedHazard) {
+            penalizedHazard = item.score.penalizedHazard;
+          }
+        } else if (!intersectedHazard) {
+          intersectedHazard = item.score.impassableHazard;
         }
       }
     }
 
-    if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
-      const routeData = data.routes[0];
-      const rawPath = routeData.geometry.coordinates;
-      const sanitizedPath = sanitizePathFromHazards(rawPath, avoidHazards, mode, enclosingKeys);
-      const warnings = getPathWarnings(sanitizedPath, activeHazards, mode, enclosingHazards);
+    // Pass 2: If all direct Mapbox alternatives hit an impassable hazard, search parallel real-road
+    // corridors across two perpendicular rings (Ring 1: nearby parallel streets ~140m; Ring 2: outer
+    // parallel arterials ~320m) while ALWAYS keeping excludeParam active.
+    // Also probe Ring 1 if the only Pass 1 candidate crosses a penalized warning hazard so a clear
+    // 2nd-nearest real road can beat the penalized nearest road.
+    const bestPass1 = cleanCandidates.length > 0
+      ? [...cleanCandidates].sort((a, b) => a.score.effectiveCost - b.score.effectiveCost)[0]
+      : null;
+    const needsImpassableDetour = !bestPass1 && !!intersectedHazard;
+    const needsPenaltyDetour = !!bestPass1 && bestPass1.score.penaltyMultiplier > 1 && !!penalizedHazard;
 
-      const allSteps = [];
-      if (routeData.legs) {
-        for (const leg of routeData.legs) {
-          if (leg.steps) {
-            allSteps.push(...leg.steps);
+    const queryDetourRing = async (targetHazard, clearanceMeters, scale) => {
+      const detourWaypoints = buildPerpendicularDetourWaypoints(
+        userLocation,
+        shelterLocation,
+        targetHazard,
+        clearanceMeters,
+        scale
+      );
+      const responses = await Promise.all(
+        detourWaypoints.map(async (wp) => {
+          try {
+            const detourUrl = buildUrl([userLocation, wp, shelterLocation], 'driving', excludeParam, true);
+            const r = await fetch(detourUrl);
+            return await r.json();
+          } catch {
+            return null;
+          }
+        })
+      );
+      const found = [];
+      for (const resp of responses) {
+        if (resp?.code === 'Ok' && Array.isArray(resp.routes) && resp.routes.length > 0) {
+          for (const item of evaluateMapboxCandidates(resp.routes)) {
+            if (!item.score.impassableHazard) {
+              found.push(item);
+            }
           }
         }
       }
-      return {
-        status: 'success',
-        path: sanitizedPath,
-        distanceMeters: routeData.distance,
-        durationSeconds: routeData.duration,
-        warnings,
-        isEgressRoute: enclosingHazards.length > 0,
-        steps: allSteps.map(s => {
+      return found;
+    };
+
+    if (needsImpassableDetour) {
+      // Ring 1: inner parallel real streets (~140m clearance)
+      const ring1 = await queryDetourRing(intersectedHazard, 140, 1.15);
+      cleanCandidates.push(...ring1);
+
+      // Ring 2: outer parallel arterial roads (~320m clearance) if Ring 1 still hit the hazard
+      if (cleanCandidates.length === 0) {
+        const ring2 = await queryDetourRing(intersectedHazard, 320, 1.25);
+        cleanCandidates.push(...ring2);
+      }
+    } else if (needsPenaltyDetour) {
+      const ring1 = await queryDetourRing(penalizedHazard, 140, 1.15);
+      cleanCandidates.push(...ring1);
+    }
+
+    // Pick the lowest effective-cost real-road route (nearest clear road -> 2nd nearest road if penalized)
+    cleanCandidates.sort((a, b) => a.score.effectiveCost - b.score.effectiveCost);
+    const selectedRoute = cleanCandidates.length > 0 ? cleanCandidates[0].route : null;
+
+    // Never warp Mapbox coordinates off-road into buildings/empty lots.
+    // If no hazard-free real-road route exists, return null so caller falls back cleanly.
+    if (!selectedRoute) {
+      return null;
+    }
+
+    const finalPath = trimSelfRetracingSpurs(selectedRoute.geometry.coordinates);
+    const warnings = getPathWarnings(finalPath, activeHazards, mode, enclosingHazards);
+
+    const allSteps = [];
+    if (selectedRoute.legs) {
+      for (const leg of selectedRoute.legs) {
+        if (leg.steps) {
+          allSteps.push(...leg.steps);
+        }
+      }
+    }
+    return {
+      status: 'success',
+      path: finalPath,
+      distanceMeters: selectedRoute.distance,
+      durationSeconds: selectedRoute.duration,
+      warnings,
+      isEgressRoute: enclosingHazards.length > 0,
+      steps: allSteps.map(s => {
           let rawInst = s.maneuver?.instruction || 'Proceed Forward';
           let cleanInst = rawInst
             .replace(/head\s+(north|south|east|west|northwest|northeast|southwest|southeast)/gi, 'Proceed Forward')
@@ -369,8 +484,7 @@ export async function fetchMapboxDirectionsRoute(userLocation, shelterLocation, 
             location: s.maneuver?.location || null,
           };
         }),
-      };
-    }
+    };
   } catch (err) {
     console.warn('Mapbox Directions API fetch failed, falling back to A* graph:', err);
   }
@@ -767,23 +881,13 @@ export function calculateOfflineRoute(userLocation, shelterLocation, preloadedDa
     }
 
     if (!startNode || !endNode) {
-      console.warn('Could not map GPS points to offline road network nodes. Returning hazard-sanitized direct route.');
-      const fallbackEnclosing = (hazards || []).filter(
-        (h) => isHazardImpassableForMode(h, transportationMode) && isPointInHazard(userLocation, h, 0)
-      );
-      const fallbackExemptKeys = new Set(fallbackEnclosing.map((h) => h.id ?? h));
-      const fallbackPath = sanitizePathFromHazards(
-        [userLocation, shelterLocation],
-        hazards,
-        transportationMode,
-        fallbackExemptKeys
-      );
+      console.warn('Could not map GPS points to offline road network nodes.');
       return {
-        status: 'success',
-        path: fallbackPath,
-        distanceMeters: getDistanceMeters(userLat, userLng, shelterLat, shelterLng),
-        isEgressRoute: fallbackEnclosing.length > 0,
-        warnings: ['Direct route trajectory (Road graph sync pending)'],
+        status: 'no_safe_route',
+        path: [],
+        distanceMeters: 0,
+        isEgressRoute: false,
+        warnings: ['Offline road network unavailable for these coordinates'],
       };
     }
 
@@ -844,11 +948,11 @@ export function calculateOfflineRoute(userLocation, shelterLocation, preloadedDa
     while (openSet.length > 0) {
       iterations++;
       if (iterations > MAX_ASTAR_ITERATIONS) {
-        console.warn(`A* search exceeded max iteration limit (${MAX_ASTAR_ITERATIONS}). Returning direct trajectory fallback.`);
-        return { 
-          status: 'success', 
-          path: [userLocation, shelterLocation], 
-          warnings: ['Direct route trajectory (Surrounding hazard avoidance)'] 
+        console.warn(`A* search exceeded max iteration limit (${MAX_ASTAR_ITERATIONS}).`);
+        return {
+          status: 'no_safe_route',
+          path: [],
+          warnings: ['Offline road path search limit exceeded'],
         };
       }
 
@@ -863,9 +967,7 @@ export function calculateOfflineRoute(userLocation, shelterLocation, preloadedDa
           currentId,
           userLocation,
           shelterLocation,
-          hazardsWithBounds,
-          transportationMode,
-          enclosingHazards
+          startNode
         );
         const warnings = getPathWarnings(path, hazardsWithBounds, transportationMode, enclosingHazards);
         let totalMeters = 0;
@@ -980,9 +1082,7 @@ function reconstructPath(
   currentId,
   userLocation,
   shelterLocation,
-  hazards = [],
-  transportationMode = 'pedestrian',
-  enclosingHazards = []
+  snapNode = null
 ) {
   let pathCoords = [];
   let curr = currentId;
@@ -994,20 +1094,13 @@ function reconstructPath(
     curr = step.fromNode;
   }
 
-  // If user and shelter snapped to the same local road junction, return a smooth hazard-sanitized connector
-  // (never draw a synthetic 90-degree L-shape cutting across terrain)
+  // If user and shelter snapped to the same local road junction, connect via that road node
+  // (never warp vertices off-road)
   if (pathCoords.length === 0) {
-    const midPt = [
-      (userLocation[0] + shelterLocation[0]) / 2,
-      (userLocation[1] + shelterLocation[1]) / 2,
-    ];
-    const exemptKeys = new Set((enclosingHazards || []).map((h) => h.id ?? h));
-    return sanitizePathFromHazards(
-      [userLocation, midPt, shelterLocation],
-      hazards,
-      transportationMode,
-      exemptKeys
-    );
+    if (snapNode && snapNode.lng != null && snapNode.lat != null) {
+      return [userLocation, [snapNode.lng, snapNode.lat], shelterLocation];
+    }
+    return [userLocation, shelterLocation];
   }
 
   // Prepend user actual GPS and append target shelter actual GPS to make the path start and end cleanly

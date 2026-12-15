@@ -1087,9 +1087,16 @@ export default function EvacMap({ navigation, route }) {
     const shelterChanged =
       targetShelterCoords?.[0] !== lastShelterCoordsRef.current?.[0] ||
       targetShelterCoords?.[1] !== lastShelterCoordsRef.current?.[1];
-    const hazardsChanged =
-      hazards.length !== (lastHazardsRef.current?.length ?? -1) ||
-      hazards.some((h, i) => h.id !== lastHazardsRef.current?.[i]?.id);
+    const getHazardFingerprint = (list) =>
+      (list || [])
+        .map((h) => {
+          const coordLen = typeof h?.corridor_coordinates === 'string'
+            ? h.corridor_coordinates.length
+            : (h?.corridor_coordinates?.length || 0);
+          return `${h?.id}:${h?.geometry_type || 'circle'}:${h?.severity_level || ''}:${h?.radius_meters ?? h?.radius ?? ''}:${h?.is_active !== false ? 1 : 0}:${coordLen}`;
+        })
+        .join('|');
+    const hazardsChanged = getHazardFingerprint(hazards) !== getHazardFingerprint(lastHazardsRef.current);
 
     const reconnected = prevOfflineRef.current === true && isOffline === false;
     prevOfflineRef.current = isOffline;
@@ -1150,8 +1157,8 @@ export default function EvacMap({ navigation, route }) {
               }
             }
 
-            // Persist real street-snapped Mapbox route locally for immediate offline reuse
-            if (result && result.path && result.path.length > 2) {
+            // Persist clean street-snapped Mapbox route locally for immediate offline reuse
+            if (!isHazardIntersected && result && result.path && result.path.length > 2) {
               try {
                 const rawCache = await AsyncStorage.getItem(ROUTE_CACHE_KEY);
                 const parsedCache = rawCache ? JSON.parse(rawCache) : {};

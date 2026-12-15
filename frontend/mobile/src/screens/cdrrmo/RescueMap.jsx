@@ -725,7 +725,15 @@ export default function RescueMap({ navigation, route }) {
   const computeRoute = useCallback(async (start, end, customRoadblocks = activeRoadblocks, forceRetry = false) => {
     if (!start || !end) return;
 
-    const routeKey = `${start[0].toFixed(5)},${start[1].toFixed(5)}->${end[0].toFixed(5)},${end[1].toFixed(5)}_rb:${(customRoadblocks || []).map(r => r.id).join('-')}`;
+    const hazardKey = (activeHazards || [])
+      .map((h) => {
+        const coordLen = typeof h?.corridor_coordinates === 'string'
+          ? h.corridor_coordinates.length
+          : (h?.corridor_coordinates?.length || 0);
+        return `${h?.id}:${h?.geometry_type || 'circle'}:${h?.severity_level || ''}:${h?.radius_meters ?? h?.radius ?? ''}:${coordLen}`;
+      })
+      .join('|');
+    const routeKey = `${start[0].toFixed(5)},${start[1].toFixed(5)}->${end[0].toFixed(5)},${end[1].toFixed(5)}_rb:${(customRoadblocks || []).map(r => r.id).join('-')}_hz:${hazardKey}`;
     const isUsingFallback = !!routeDataRef.current?.tacticalTelemetry?.isFallback;
     if (!forceRetry && !isUsingFallback && routeKey === lastComputedRouteKeyRef.current && routeDataRef.current) {
       return;

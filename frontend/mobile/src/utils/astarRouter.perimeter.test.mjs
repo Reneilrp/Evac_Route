@@ -3,6 +3,7 @@ import {
   calculateOfflineRoute,
   fetchMapboxDirectionsRoute,
   isHazardImpassableForMode,
+  trimSelfRetracingSpurs,
 } from './astarRouter.js';
 
 console.log('🧪 Starting A* & Mapbox Perimeter / Road Corridor / Egress Mode Tests...\n');
@@ -339,12 +340,339 @@ try {
     'car',
     [undefActiveHazard, otherImpassable]
   );
-  assert.strictEqual(detourCallUrls.length, 2, 'Hazard with is_active: undefined must still trigger detour verification');
+  assert.ok(detourCallUrls.length >= 2, 'Hazard with is_active: undefined must still trigger detour verification');
   const secondExclude = new URL(detourCallUrls[1]).searchParams.get('exclude') || '';
-  assert.ok(secondExclude.includes('122.065'), 'Detour re-fetch must retain non-intersected hazard exclusions');
+  assert.ok(secondExclude.includes('122.065'), 'Detour re-fetch must retain hazard exclusions');
 } finally {
   globalThis.fetch = originalFetch;
 }
 console.log('✅ id-less hazard separation, undefined is_active handling, and detour exclusion retention verified.\n');
+
+// 8. Regression tests for Screenshot Bug (Off-road point warping & cul-de-sac waypoint spur):
+console.log('8. Testing real-road-only routing (no off-road vertex warping, 2-sided detour keeping exclude, spur trimming)...');
+
+// 8a. Dead-end cul-de-sac spur (out-and-back retracing to touch a synthetic detour waypoint) must be snipped cleanly
+const pathWithDeadEndSpur = [
+  [122.060, 6.915],
+  [122.060, 6.918], // main road junction
+  [122.058, 6.918], // turns into dead-end alley
+  [122.057, 6.918], // touches synthetic waypoint at cul-de-sac tip
+  [122.058, 6.918], // reverses back out the exact same alley
+  [122.060, 6.918], // back to main road junction
+  [122.060, 6.922], // continues along main road to shelter
+];
+const trimmed = trimSelfRetracingSpurs(pathWithDeadEndSpur);
+assert.strictEqual(trimmed.length, 3, `Expected dead-end spur to be trimmed to 3 main-road points, got ${trimmed.length}`);
+assert.deepStrictEqual(trimmed, [
+  [122.060, 6.915],
+  [122.060, 6.918],
+  [122.060, 6.922],
+]);
+
+// 8b. Off-road warping must NEVER occur: when Mapbox returns an alternative or 2-sided bypass with exclude retained,
+// every returned coordinate must come verbatim from Mapbox road geometry (never synthetically pushed off-road)
+const floodCircleOnMainRoad = {
+  id: 950,
+  name: 'San Jose Flood',
+  latitude: 6.918,
+  longitude: 122.065,
+  radius_meters: 90,
+  geometry_type: 'circle',
+  hazard_type: 'flood',
+  severity_level: 'high',
+  is_active: true,
+};
+const capturedUrls = [];
+globalThis.fetch = async (url) => {
+  const urlStr = String(url);
+  capturedUrls.push(urlStr);
+  // Initial 2-waypoint call returns a route that still clips the flood circle
+  const waypointCount = urlStr.split('/driving/')[1]?.split('?')[0]?.split(';').length || 2;
+  if (waypointCount === 2) {
+    return {
+      ok: true,
+      json: async () => ({
+        code: 'Ok',
+        routes: [
+          {
+            distance: 600,
+            duration: 90,
+            geometry: {
+              coordinates: [
+                [122.064, 6.916],
+                [122.065, 6.918], // inside floodCircleOnMainRoad
+                [122.064, 6.921],
+              ],
+            },
+            legs: [{ steps: [] }],
+          },
+        ],
+      }),
+    };
+  }
+  // 3-waypoint detour call: West side (waypoint lng < 122.065) has a clean real road with a small cul-de-sac spur;
+  // East side still hits flood
+  const midWpLng = parseFloat(urlStr.split('/driving/')[1].split(';')[1].split(',')[0]);
+  if (midWpLng < 122.065) {
+    return {
+      ok: true,
+      json: async () => ({
+        code: 'Ok',
+        routes: [
+          {
+            distance: 780,
+            duration: 110,
+            geometry: {
+              coordinates: [
+                [122.064, 6.916],
+                [122.062, 6.918], // real west road (Claret Dr)
+                [122.0615, 6.918], // dead-end spur into side alley
+                [122.062, 6.918], // back onto real west road
+                [122.064, 6.921],
+              ],
+            },
+            legs: [{ steps: [] }],
+          },
+        ],
+      }),
+    };
+  }
+  return {
+    ok: true,
+    json: async () => ({
+      code: 'Ok',
+      routes: [
+        {
+          distance: 700,
+          duration: 100,
+          geometry: {
+            coordinates: [
+              [122.064, 6.916],
+              [122.065, 6.918], // still inside flood
+              [122.064, 6.921],
+            ],
+          },
+          legs: [{ steps: [] }],
+        },
+      ],
+    }),
+  };
+};
+
+try {
+  const realRoadRoute = await fetchMapboxDirectionsRoute(
+    [122.064, 6.916],
+    [122.064, 6.921],
+    'pk.test_token',
+    'car',
+    [floodCircleOnMainRoad]
+  );
+  assert.ok(realRoadRoute && realRoadRoute.status === 'success', 'Must pick clean West real-road bypass');
+  // Detour URLs MUST keep floodCircleOnMainRoad (122.065) in exclude=
+  const detourCalls = capturedUrls.slice(1);
+  assert.ok(detourCalls.length >= 1, 'Must attempt perpendicular real-road detours');
+  assert.ok(
+    detourCalls.every((u) => (new URL(u).searchParams.get('exclude') || '').includes('122.065')),
+    'Detour requests MUST keep the intersected hazard excluded so Mapbox never routes back through it'
+  );
+  // Returned coordinates must be trimmed real west road — ZERO spur and ZERO off-road warped coords
+  assert.deepStrictEqual(realRoadRoute.path, [
+    [122.064, 6.916],
+    [122.062, 6.918],
+    [122.064, 6.921],
+  ]);
+
+  // 8c. If EVERY Mapbox route still intersects the impassable hazard, return null (NEVER warp points off-road into houses!)
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      code: 'Ok',
+      routes: [
+        {
+          distance: 500,
+          duration: 70,
+          geometry: {
+            coordinates: [
+              [122.064, 6.916],
+              [122.065, 6.918], // inside flood
+              [122.064, 6.921],
+            ],
+          },
+          legs: [{ steps: [] }],
+        },
+      ],
+    }),
+  });
+  const noCleanDetour = await fetchMapboxDirectionsRoute(
+    [122.064, 6.916],
+    [122.064, 6.921],
+    'pk.test_token',
+    'car',
+    [floodCircleOnMainRoad]
+  );
+  assert.strictEqual(
+    noCleanDetour,
+    null,
+    'When no hazard-free Mapbox road exists, return null instead of warping coordinates off-road into buildings'
+  );
+} finally {
+  globalThis.fetch = originalFetch;
+}
+console.log('✅ Real-road-only routing, 2-sided exclude-preserving detours, and spur trimming verified.\n');
+
+// 9. Road-Path-Only Penalty Ranking & Multi-Ring Second-Nearest Road Selection:
+console.log('9. Testing penalty-based 2nd-nearest road selection, outer parallel road ring, and 2_wheel exclude profile...');
+
+const warningPerimeterOnNearestRoad = {
+  id: 960,
+  name: 'Warning Flood Perimeter',
+  latitude: 6.918,
+  longitude: 122.065,
+  radius_meters: 80,
+  geometry_type: 'perimeter',
+  hazard_type: 'flood',
+  severity_level: 'low', // warning/penalized (not impassable), penalty multiplier > 1
+  is_active: true,
+  corridor_coordinates: [
+    [122.0645, 6.9175],
+    [122.0655, 6.9175],
+    [122.0655, 6.9185],
+    [122.0645, 6.9185],
+    [122.0645, 6.9175],
+  ],
+};
+
+try {
+  // 9a. Nearest road (500m) crosses a penalized warning perimeter -> must choose 2nd nearest clean real road (750m)
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      code: 'Ok',
+      routes: [
+        {
+          distance: 500,
+          duration: 60,
+          geometry: {
+            coordinates: [
+              [122.065, 6.916],
+              [122.065, 6.918], // crosses warningPerimeterOnNearestRoad (penalized!)
+              [122.065, 6.921],
+            ],
+          },
+          legs: [{ steps: [] }],
+        },
+        {
+          distance: 750,
+          duration: 90,
+          geometry: {
+            coordinates: [
+              [122.065, 6.916],
+              [122.062, 6.918], // 2nd nearest real road (clear of hazard!)
+              [122.065, 6.921],
+            ],
+          },
+          legs: [{ steps: [] }],
+        },
+      ],
+    }),
+  });
+  const secondNearestRoad = await fetchMapboxDirectionsRoute(
+    [122.065, 6.916],
+    [122.065, 6.921],
+    'pk.test_token',
+    'car',
+    [warningPerimeterOnNearestRoad]
+  );
+  assert.ok(secondNearestRoad && secondNearestRoad.status === 'success');
+  assert.strictEqual(
+    secondNearestRoad.distanceMeters,
+    750,
+    'When nearest road has hazard penalty, router MUST choose the 2nd nearest clear real road'
+  );
+  assert.deepStrictEqual(secondNearestRoad.path, [
+    [122.065, 6.916],
+    [122.062, 6.918],
+    [122.065, 6.921],
+  ]);
+
+  // 9b. Multi-ring outer parallel road search (Claret Dr ~320m away when Ring 1 ~140m still hits flood)
+  const outerRingUrls = [];
+  globalThis.fetch = async (url) => {
+    const urlStr = String(url);
+    outerRingUrls.push(urlStr);
+    const wpPart = urlStr.split('/driving/')[1]?.split('?')[0] || '';
+    const wps = wpPart.split(';');
+    if (wps.length === 3) {
+      const midLng = parseFloat(wps[1].split(',')[0]);
+      // Only outer west ring (farther than 0.0028 deg west of 122.065 -> <= 122.0622) reaches parallel arterial road
+      if (midLng <= 122.0622) {
+        return {
+          ok: true,
+          json: async () => ({
+            code: 'Ok',
+            routes: [
+              {
+                distance: 920,
+                duration: 120,
+                geometry: {
+                  coordinates: [
+                    [122.064, 6.916],
+                    [122.061, 6.918], // outer parallel arterial road (Claret Dr)
+                    [122.064, 6.921],
+                  ],
+                },
+                legs: [{ steps: [] }],
+              },
+            ],
+          }),
+        };
+      }
+    }
+    // Pass 1 and Ring 1 still hit floodCircleOnMainRoad
+    return {
+      ok: true,
+      json: async () => ({
+        code: 'Ok',
+        routes: [
+          {
+            distance: 580,
+            duration: 80,
+            geometry: {
+              coordinates: [
+                [122.064, 6.916],
+                [122.065, 6.918], // inside flood
+                [122.064, 6.921],
+              ],
+            },
+            legs: [{ steps: [] }],
+          },
+        ],
+      }),
+    };
+  };
+  const outerBypass = await fetchMapboxDirectionsRoute(
+    [122.064, 6.916],
+    [122.064, 6.921],
+    'pk.test_token',
+    '2_wheel', // also verifies 2_wheel uses /driving/ when exclude= is present!
+    [floodCircleOnMainRoad]
+  );
+  assert.ok(
+    outerRingUrls.every((u) => u.includes('/mapbox/driving/')),
+    '2_wheel with hazard exclusions must use driving profile because Mapbox only supports exclude=point() on driving'
+  );
+  assert.ok(
+    outerBypass && outerBypass.status === 'success' && outerBypass.distanceMeters === 920,
+    'When Ring 1 is still blocked, Ring 2 must find the next-nearest outer parallel real road'
+  );
+  assert.deepStrictEqual(outerBypass.path, [
+    [122.064, 6.916],
+    [122.061, 6.918],
+    [122.064, 6.921],
+  ]);
+} finally {
+  globalThis.fetch = originalFetch;
+}
+console.log('✅ Penalty-based 2nd-nearest road selection, outer parallel road ring, and 2_wheel profile verified.\n');
 
 console.log('🎉 ALL PERIMETER, CORRIDOR & EGRESS ROUTING TESTS PASSED!');
