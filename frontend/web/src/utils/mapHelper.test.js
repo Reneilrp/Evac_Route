@@ -7,6 +7,12 @@ import {
   getZamboangaBoundaryLineGeoJSON,
   ZAMBOANGA_MAX_BOUNDS,
   ZAMBOANGA_MIN_ZOOM,
+  parseHazardCoordinates,
+  isPointInPolygon,
+  doSegmentsIntersect,
+  doesSegmentIntersectPolygon,
+  buildRoadSnappedPerimeter,
+  clipRoadsToPerimeterPolygons,
 } from './mapHelper';
 
 describe('createCirclePolygon', () => {
@@ -91,5 +97,133 @@ describe('Zamboanga City Map Isolation Constraints & GeoJSON Helpers', () => {
     const coords = line.features[0].geometry.coordinates;
     expect(coords.length).toBeGreaterThan(20);
     expect(coords[0]).toEqual(coords[coords.length - 1]);
+  });
+});
+
+describe('Area Perimeter Geometry & Road-Snapped Hull Helpers', () => {
+  test('parseHazardCoordinates parses JSON string and auto-closes open perimeter ring', () => {
+    const openRing = [
+      [122.075, 6.920],
+      [122.080, 6.920],
+      [122.078, 6.924],
+    ];
+    const parsed = parseHazardCoordinates({
+      geometry_type: 'perimeter',
+      corridor_coordinates: JSON.stringify(openRing),
+    });
+
+    expect(parsed).toHaveLength(4);
+    expect(parsed[0]).toEqual(parsed[3]);
+    expect(parseHazardCoordinates({ geometry_type: 'perimeter', corridor_coordinates: 'not-json' })).toBeNull();
+  });
+
+  test('isPointInPolygon and doesSegmentIntersectPolygon detect interior and piercing segments', () => {
+    const square = [
+      [122.070, 6.920],
+      [122.074, 6.920],
+      [122.074, 6.924],
+      [122.070, 6.924],
+      [122.070, 6.920],
+    ];
+
+    expect(isPointInPolygon([122.072, 6.922], square)).toBe(true);
+    expect(isPointInPolygon([122.080, 6.930], square)).toBe(false);
+
+    // Long segment with BOTH endpoints outside the square, cutting straight through the middle
+    expect(doesSegmentIntersectPolygon([122.065, 6.922], [122.080, 6.922], square)).toBe(true);
+    // Completely disjoint segment
+    expect(doesSegmentIntersectPolygon([122.065, 6.930], [122.080, 6.930], square)).toBe(false);
+    // Basic segment intersection sanity
+    expect(doSegmentsIntersect([0, 0], [2, 2], [0, 2], [2, 0])).toBe(true);
+    expect(doSegmentsIntersect([0, 0], [1, 0], [0, 1], [1, 1])).toBe(false);
+  });
+
+  test('buildRoadSnappedPerimeter encloses neighborhood road grid with expanded convex hull', () => {
+    const anchor = [122.0790, 6.9214];
+    const roadGrid = [
+      // East-West street passing near anchor
+      [[122.0778, 6.9214], [122.0790, 6.9214], [122.0802, 6.9214]],
+      // North-South street intersecting anchor
+      [[122.0790, 6.9202], [122.0790, 6.9214], [122.0790, 6.9226]],
+      // Parallel side street inside 200m reach
+      [[122.0782, 6.9221], [122.0798, 6.9221]],
+    ];
+
+    const result = buildRoadSnappedPerimeter(anchor, 220, roadGrid);
+
+    expect(result.usedFallback).toBe(false);
+    expect(result.reachMeters).toBe(220);
+    expect(result.feature.geometry.type).toBe('Polygon');
+    expect(result.polygonRing.length).toBeGreaterThanOrEqual(4);
+    expect(result.polygonRing[0]).toEqual(result.polygonRing[result.polygonRing.length - 1]);
+    expect(result.affectedRoadCount).toBeGreaterThanOrEqual(2);
+    expect(result.affectedRoadSegments.length).toBeGreaterThanOrEqual(2);
+
+    // Every enclosed road vertex must sit cleanly inside the expanded hull
+    for (const seg of result.affectedRoadSegments) {
+      for (const pt of seg) {
+        expect(isPointInPolygon(pt, result.polygonRing)).toBe(true);
+      }
+    }
+  });
+
+  test('buildRoadSnappedPerimeter clips a long straight highway whose endpoints lie outside reach', () => {
+    const anchor = [122.0790, 6.9214];
+    // Highway stretching ~2km East-West, passing ~20m north of anchor
+    const longHighway = [
+      [[122.0700, 6.9216], [122.0880, 6.9216]],
+    ];
+
+    const result = buildRoadSnappedPerimeter(anchor, 200, longHighway);
+
+    expect(result.affectedRoadCount).toBeGreaterThanOrEqual(1);
+    expect(result.affectedRoadSegments.length).toBeGreaterThanOrEqual(1);
+    expect(result.polygonRing[0]).toEqual(result.polygonRing[result.polygonRing.length - 1]);
+  });
+
+  test('buildRoadSnappedPerimeter falls back cleanly to 16-vertex polygon in sparse/empty areas', () => {
+    const anchor = [122.0790, 6.9214];
+    const result = buildRoadSnappedPerimeter(anchor, 25, []); // below 50m min -> clamped to 50m
+
+    expect(result.usedFallback).toBe(true);
+    expect(result.reachMeters).toBe(50);
+    expect(result.affectedRoadCount).toBe(0);
+    expect(result.polygonRing).toHaveLength(17); // 16 vertices + closing vertex
+    expect(result.polygonRing[0]).toEqual(result.polygonRing[16]);
+  });
+
+  test('clipRoadsToPerimeterPolygons returns only road segments intersecting active perimeter hazards', () => {
+    const square = [
+      [122.070, 6.920],
+      [122.074, 6.920],
+      [122.074, 6.924],
+      [122.070, 6.924],
+      [122.070, 6.920],
+    ];
+    const perimeterHazards = [
+      {
+        id: 42,
+        geometry_type: 'perimeter',
+        hazard_type: 'flood',
+        severity_level: 'high',
+        is_active: true,
+        corridor_coordinates: square,
+      },
+    ];
+    const roads = [
+      // Cuts right through the perimeter
+      [[122.068, 6.922], [122.076, 6.922]],
+      // Far away outside
+      [[122.090, 6.940], [122.095, 6.940]],
+    ];
+
+    const fc = clipRoadsToPerimeterPolygons(roads, perimeterHazards);
+
+    expect(fc.type).toBe('FeatureCollection');
+    expect(fc.features).toHaveLength(1);
+    expect(fc.features[0].geometry.type).toBe('LineString');
+    expect(fc.features[0].properties.hazard_id).toBe(42);
+    expect(fc.features[0].properties.hazard_type).toBe('flood');
+    expect(fc.features[0].properties.severity_level).toBe('high');
   });
 });

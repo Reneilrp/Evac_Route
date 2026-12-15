@@ -632,3 +632,367 @@ export function resolveBarangayFromCoords(lat, lng, shelters = []) {
 
   return closestBarangay || 'Tetuan';
 }
+
+// ============================================================================
+// Area Perimeter Geometry Engine (Polygon Predicates & Road-Snapped Hull)
+// ============================================================================
+
+export function parseHazardCoordinates(hazard) {
+  if (!hazard) return null;
+  let coords = hazard.corridor_coordinates;
+  if (typeof coords === 'string') {
+    try {
+      coords = JSON.parse(coords);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(coords) || coords.length === 0) return null;
+
+  const valid = [];
+  for (const pt of coords) {
+    if (Array.isArray(pt) && pt.length >= 2) {
+      const lng = Number(pt[0]);
+      const lat = Number(pt[1]);
+      if (Number.isFinite(lng) && Number.isFinite(lat)) {
+        valid.push([lng, lat]);
+      }
+    }
+  }
+
+  if (hazard.geometry_type === 'perimeter') {
+    let distinct = valid.length;
+    if (
+      distinct >= 2 &&
+      valid[0][0] === valid[distinct - 1][0] &&
+      valid[0][1] === valid[distinct - 1][1]
+    ) {
+      distinct--;
+    }
+    if (distinct < 3) return null;
+    const last = valid[valid.length - 1];
+    if (valid[0][0] !== last[0] || valid[0][1] !== last[1]) {
+      valid.push([valid[0][0], valid[0][1]]);
+    }
+    return valid;
+  }
+
+  return valid.length >= 2 ? valid : null;
+}
+
+export function isPointInPolygon(point, ring) {
+  if (!Array.isArray(point) || !Array.isArray(ring) || ring.length < 4) return false;
+  const [px, py] = point;
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const intersects =
+      (yi > py) !== (yj > py) &&
+      px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+function orientation2D(p, q, r) {
+  const val = (q[1] - p[1]) * (r[0] - q[0]) - (q[0] - p[0]) * (r[1] - q[1]);
+  if (Math.abs(val) < 1e-12) return 0;
+  return val > 0 ? 1 : 2;
+}
+
+function onSegment2D(p, q, r) {
+  return (
+    q[0] <= Math.max(p[0], r[0]) + 1e-12 &&
+    q[0] >= Math.min(p[0], r[0]) - 1e-12 &&
+    q[1] <= Math.max(p[1], r[1]) + 1e-12 &&
+    q[1] >= Math.min(p[1], r[1]) - 1e-12
+  );
+}
+
+export function doSegmentsIntersect(a1, a2, b1, b2) {
+  const o1 = orientation2D(a1, a2, b1);
+  const o2 = orientation2D(a1, a2, b2);
+  const o3 = orientation2D(b1, b2, a1);
+  const o4 = orientation2D(b1, b2, a2);
+
+  if (o1 !== o2 && o3 !== o4) return true;
+  if (o1 === 0 && onSegment2D(a1, b1, a2)) return true;
+  if (o2 === 0 && onSegment2D(a1, b2, a2)) return true;
+  if (o3 === 0 && onSegment2D(b1, a1, b2)) return true;
+  if (o4 === 0 && onSegment2D(b1, a2, b2)) return true;
+  return false;
+}
+
+export function doesSegmentIntersectPolygon(a, b, ring) {
+  if (!Array.isArray(a) || !Array.isArray(b) || !Array.isArray(ring) || ring.length < 4) {
+    return false;
+  }
+  if (isPointInPolygon(a, ring) || isPointInPolygon(b, ring)) {
+    return true;
+  }
+  for (let i = 0; i < ring.length - 1; i++) {
+    if (doSegmentsIntersect(a, b, ring[i], ring[i + 1])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function clipSegmentToCircle(a, b, anchor, reachMeters, scaleX, scaleY) {
+  const ax = (a[0] - anchor[0]) * scaleX;
+  const ay = (a[1] - anchor[1]) * scaleY;
+  const bx = (b[0] - anchor[0]) * scaleX;
+  const by = (b[1] - anchor[1]) * scaleY;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const rSq = reachMeters * reachMeters;
+
+  const A = dx * dx + dy * dy;
+  const C = ax * ax + ay * ay - rSq;
+
+  if (A < 1e-9) {
+    return C <= 0 ? [a, b] : null;
+  }
+
+  const B = 2 * (ax * dx + ay * dy);
+  const disc = B * B - 4 * A * C;
+  if (disc < 0) return null;
+
+  const sqrtDisc = Math.sqrt(disc);
+  const t0 = Math.max(0, (-B - sqrtDisc) / (2 * A));
+  const t1 = Math.min(1, (-B + sqrtDisc) / (2 * A));
+  if (t0 > t1) return null;
+
+  const startPt = [a[0] + t0 * (b[0] - a[0]), a[1] + t0 * (b[1] - a[1])];
+  const endPt = [a[0] + t1 * (b[0] - a[0]), a[1] + t1 * (b[1] - a[1])];
+  return [startPt, endPt];
+}
+
+function computeConvexHullMeters(points) {
+  if (points.length < 3) return points;
+  const sorted = [...points].sort((p1, p2) => (p1[0] === p2[0] ? p1[1] - p2[1] : p1[0] - p2[0]));
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+
+  const lower = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+
+  const upper = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+
+  upper.pop();
+  lower.pop();
+  return lower.concat(upper);
+}
+
+function polygonAreaMeters(pts) {
+  if (pts.length < 3) return 0;
+  let area = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const j = (i + 1) % pts.length;
+    area += pts[i][0] * pts[j][1] - pts[j][0] * pts[i][1];
+  }
+  return Math.abs(area) * 0.5;
+}
+
+export function buildRoadSnappedPerimeter(anchor, reachMeters = 150, roadLineStrings = []) {
+  const reach = Math.max(50, Math.min(2000, Math.round(Number(reachMeters) || 150)));
+  const [aLng, aLat] = anchor;
+  const cosLat = Math.cos((aLat * Math.PI) / 180);
+  const scaleX = 111320 * (cosLat > 0.01 ? cosLat : 1);
+  const scaleY = 110540;
+
+  const affectedRoadSegments = [];
+  const samplePointsMeters = [[0, 0]]; // include anchor
+
+  if (Array.isArray(roadLineStrings)) {
+    for (const line of roadLineStrings) {
+      if (!Array.isArray(line) || line.length < 2) continue;
+      let currentRun = [];
+
+      for (let i = 0; i < line.length - 1; i++) {
+        const clipped = clipSegmentToCircle(line[i], line[i + 1], anchor, reach, scaleX, scaleY);
+        if (clipped) {
+          const [sPt, ePt] = clipped;
+          if (currentRun.length === 0) {
+            currentRun.push(sPt, ePt);
+          } else {
+            const prev = currentRun[currentRun.length - 1];
+            const gap = getHaversineDistance(prev, sPt);
+            if (gap <= 2) {
+              currentRun.push(ePt);
+            } else {
+              if (currentRun.length >= 2) affectedRoadSegments.push(currentRun);
+              currentRun = [sPt, ePt];
+            }
+          }
+
+          const midPt = [(sPt[0] + ePt[0]) / 2, (sPt[1] + ePt[1]) / 2];
+          for (const pt of [sPt, midPt, ePt]) {
+            samplePointsMeters.push([(pt[0] - aLng) * scaleX, (pt[1] - aLat) * scaleY]);
+          }
+        } else if (currentRun.length >= 2) {
+          affectedRoadSegments.push(currentRun);
+          currentRun = [];
+        }
+      }
+
+      if (currentRun.length >= 2) {
+        affectedRoadSegments.push(currentRun);
+      }
+    }
+  }
+
+  const hull = computeConvexHullMeters(samplePointsMeters);
+  const area = polygonAreaMeters(hull);
+
+  if (hull.length >= 3 && area > 25) {
+    let cx = 0;
+    let cy = 0;
+    for (const pt of hull) {
+      cx += pt[0];
+      cy += pt[1];
+    }
+    cx /= hull.length;
+    cy /= hull.length;
+
+    const maxAllowed = reach + 35;
+    const expandedRing = hull.map(([x, y]) => {
+      const dx = x - cx;
+      const dy = y - cy;
+      const len = Math.hypot(dx, dy) || 1;
+      let ex = x + (dx / len) * 20;
+      let ey = y + (dy / len) * 20;
+      const distFromAnchor = Math.hypot(ex, ey);
+      if (distFromAnchor > maxAllowed) {
+        const ratio = maxAllowed / distFromAnchor;
+        ex *= ratio;
+        ey *= ratio;
+      }
+      return [aLng + ex / scaleX, aLat + ey / scaleY];
+    });
+    expandedRing.push([expandedRing[0][0], expandedRing[0][1]]);
+
+    return {
+      polygonRing: expandedRing,
+      feature: {
+        type: 'Feature',
+        geometry: {
+          type: 'Polygon',
+          coordinates: [expandedRing],
+        },
+        properties: {},
+      },
+      affectedRoadSegments,
+      affectedRoadCount: affectedRoadSegments.length,
+      reachMeters: reach,
+      usedFallback: false,
+    };
+  }
+
+  const fallbackFeature = createCirclePolygon(anchor, reach, 16);
+  const fallbackRing = fallbackFeature.geometry.coordinates[0];
+  return {
+    polygonRing: fallbackRing,
+    feature: fallbackFeature,
+    affectedRoadSegments,
+    affectedRoadCount: affectedRoadSegments.length,
+    reachMeters: reach,
+    usedFallback: true,
+  };
+}
+
+export function clipRoadsToPerimeterPolygons(roadLineStrings = [], perimeterHazards = []) {
+  const features = [];
+  if (!Array.isArray(roadLineStrings) || roadLineStrings.length === 0 || !Array.isArray(perimeterHazards)) {
+    return { type: 'FeatureCollection', features };
+  }
+
+  const preparedPerimeters = [];
+  for (const h of perimeterHazards) {
+    if (!h || h.geometry_type !== 'perimeter' || h.is_active === false || h.is_active === 0) continue;
+    const ring = parseHazardCoordinates(h);
+    if (!ring || ring.length < 4) continue;
+    let minLng = Infinity;
+    let maxLng = -Infinity;
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    for (const [lng, lat] of ring) {
+      if (lng < minLng) minLng = lng;
+      if (lng > maxLng) maxLng = lng;
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+    }
+    preparedPerimeters.push({ hazard: h, ring, minLng, maxLng, minLat, maxLat });
+  }
+
+  if (preparedPerimeters.length === 0) {
+    return { type: 'FeatureCollection', features };
+  }
+
+  for (const p of preparedPerimeters) {
+    for (const line of roadLineStrings) {
+      if (!Array.isArray(line) || line.length < 2) continue;
+      let run = [];
+      for (let i = 0; i < line.length - 1; i++) {
+        const a = line[i];
+        const b = line[i + 1];
+        const segMinLng = Math.min(a[0], b[0]);
+        const segMaxLng = Math.max(a[0], b[0]);
+        const segMinLat = Math.min(a[1], b[1]);
+        const segMaxLat = Math.max(a[1], b[1]);
+
+        const bboxOverlaps =
+          segMaxLng >= p.minLng &&
+          segMinLng <= p.maxLng &&
+          segMaxLat >= p.minLat &&
+          segMinLat <= p.maxLat;
+
+        if (bboxOverlaps && doesSegmentIntersectPolygon(a, b, p.ring)) {
+          if (run.length === 0) {
+            run.push(a, b);
+          } else {
+            run.push(b);
+          }
+        } else if (run.length >= 2) {
+          features.push({
+            type: 'Feature',
+            geometry: { type: 'LineString', coordinates: run },
+            properties: {
+              hazard_id: p.hazard.id,
+              hazard_type: p.hazard.hazard_type,
+              severity_level: p.hazard.severity_level,
+            },
+          });
+          run = [];
+        }
+      }
+      if (run.length >= 2) {
+        features.push({
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: run },
+          properties: {
+            hazard_id: p.hazard.id,
+            hazard_type: p.hazard.hazard_type,
+            severity_level: p.hazard.severity_level,
+          },
+        });
+      }
+    }
+  }
+
+  return { type: 'FeatureCollection', features };
+}
