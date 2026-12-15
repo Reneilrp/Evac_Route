@@ -358,15 +358,8 @@ export function parseHazardCoordinates(hazard) {
   }
 
   if (hazard.geometry_type === 'perimeter') {
-    let distinct = valid.length;
-    if (
-      distinct >= 2 &&
-      valid[0][0] === valid[distinct - 1][0] &&
-      valid[0][1] === valid[distinct - 1][1]
-    ) {
-      distinct--;
-    }
-    if (distinct < 3) return null;
+    const uniqueKeys = new Set(valid.map((pt) => `${pt[0]},${pt[1]}`));
+    if (uniqueKeys.size < 3) return null;
     const last = valid[valid.length - 1];
     if (valid[0][0] !== last[0] || valid[0][1] !== last[1]) {
       valid.push([valid[0][0], valid[0][1]]);

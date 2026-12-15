@@ -661,15 +661,8 @@ export function parseHazardCoordinates(hazard) {
   }
 
   if (hazard.geometry_type === 'perimeter') {
-    let distinct = valid.length;
-    if (
-      distinct >= 2 &&
-      valid[0][0] === valid[distinct - 1][0] &&
-      valid[0][1] === valid[distinct - 1][1]
-    ) {
-      distinct--;
-    }
-    if (distinct < 3) return null;
+    const uniqueKeys = new Set(valid.map((pt) => `${pt[0]},${pt[1]}`));
+    if (uniqueKeys.size < 3) return null;
     const last = valid[valid.length - 1];
     if (valid[0][0] !== last[0] || valid[0][1] !== last[1]) {
       valid.push([valid[0][0], valid[0][1]]);
@@ -764,7 +757,7 @@ function clipSegmentToCircle(a, b, anchor, reachMeters, scaleX, scaleY) {
   const sqrtDisc = Math.sqrt(disc);
   const t0 = Math.max(0, (-B - sqrtDisc) / (2 * A));
   const t1 = Math.min(1, (-B + sqrtDisc) / (2 * A));
-  if (t0 > t1) return null;
+  if (t0 >= t1) return null;
 
   const startPt = [a[0] + t0 * (b[0] - a[0]), a[1] + t0 * (b[1] - a[1])];
   const endPt = [a[0] + t1 * (b[0] - a[0]), a[1] + t1 * (b[1] - a[1])];

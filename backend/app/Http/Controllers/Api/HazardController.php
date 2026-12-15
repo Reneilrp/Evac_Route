@@ -118,17 +118,13 @@ class HazardController extends Controller
             }
         }
 
-        // Count distinct vertices ignoring a potential closing vertex
-        $distinctCount = count($normalized);
-        if (
-            $distinctCount >= 2 &&
-            $normalized[0][0] === $normalized[$distinctCount - 1][0] &&
-            $normalized[0][1] === $normalized[$distinctCount - 1][1]
-        ) {
-            $distinctCount--;
+        // Count truly distinct vertices (reject degenerate duplicate-vertex inputs like [A, A, B])
+        $uniqueVertexKeys = [];
+        foreach ($normalized as $pt) {
+            $uniqueVertexKeys["{$pt[0]},{$pt[1]}"] = true;
         }
 
-        if ($distinctCount < 3) {
+        if (count($uniqueVertexKeys) < 3) {
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'corridor_coordinates' => ['Area perimeter hazards require at least 3 distinct [lng, lat] vertices.'],
             ]);

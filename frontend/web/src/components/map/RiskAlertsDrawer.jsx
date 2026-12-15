@@ -69,7 +69,12 @@ export default function RiskAlertsDrawer({ hazards = [], simulationMode, drawerO
                     <div className="flex-1 min-w-0">
                       <p className="text-xs font-black text-slate-900 dark:text-white truncate">{name}</p>
                       <p className="text-[10px] text-slate-500 dark:text-white/50 mt-0.5 capitalize">
-                        {typeLabel} · {alert.severity_level} severity · {alert.radius_meters}m radius
+                        {typeLabel} · {alert.severity_level} severity · {alert.radius_meters}m{' '}
+                        {alert.geometry_type === 'perimeter'
+                          ? 'perimeter'
+                          : alert.geometry_type === 'road_corridor'
+                          ? 'corridor'
+                          : 'radius'}
                       </p>
                       {alert.is_validated_by_cdrrmo ? (
                         <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold mt-1">🛡️ Approved &amp; Validated by CDRRMO</p>

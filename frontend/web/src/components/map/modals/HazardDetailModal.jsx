@@ -32,9 +32,27 @@ export default function HazardDetailModal({ hazard, onResolve, onCancel, isLoadi
               )}
             </div>
           </div>
-          <div>
-            <p className="text-xs font-semibold text-gray-400 dark:text-slate-500 uppercase tracking-wider">Danger Radius</p>
-            <p className="text-gray-800 dark:text-slate-200 font-medium mt-0.5">{hazard.radius_meters} meters</p>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <p className="text-xs font-semibold text-gray-400 dark:text-slate-500 uppercase tracking-wider">Geometry Mode</p>
+              <p className="text-gray-800 dark:text-slate-200 font-semibold text-sm mt-0.5">
+                {hazard.geometry_type === 'perimeter'
+                  ? '⬠ Area Perimeter'
+                  : hazard.geometry_type === 'road_corridor'
+                  ? '🛣️ Road Path'
+                  : '⭕ Circle Radius'}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-gray-400 dark:text-slate-500 uppercase tracking-wider">
+                {hazard.geometry_type === 'perimeter'
+                  ? 'Perimeter Reach'
+                  : hazard.geometry_type === 'road_corridor'
+                  ? 'Corridor Length'
+                  : 'Danger Radius'}
+              </p>
+              <p className="text-gray-800 dark:text-slate-200 font-medium mt-0.5">{hazard.radius_meters} meters</p>
+            </div>
           </div>
           <div className="flex gap-3 pt-2">
             {readOnly ? (

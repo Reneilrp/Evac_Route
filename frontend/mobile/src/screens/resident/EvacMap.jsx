@@ -33,7 +33,6 @@ import { getEcho } from '../../services/echo';
 import {
   initDb,
   saveShelters,
-  saveHazards,
   saveHazardsExtended,
   syncRoadNetworkFromApi,
   getOfflineShelters,
@@ -49,8 +48,6 @@ import {
   clampToZamboanga,
   ZAMBOANGA_WMSU,
   buildHazardGeoJSONFeature,
-  createCirclePolygon,
-  createHazardRoadCorridorLine,
   isPointInHazard,
 } from '../../utils/zamboangaGeo';
 import {

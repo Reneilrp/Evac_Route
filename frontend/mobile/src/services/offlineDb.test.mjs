@@ -177,6 +177,24 @@ assert.ok(
     restoredPerimeters[0].corridor_coordinates.includes('122.074'),
   'saveHazards must preserve corridor_coordinates JSON for perimeter hazards'
 );
+
+// Null/missing radius_meters must safely default to 150 without crashing SQLite NOT NULL constraint
+saveHazardsExtended([
+  {
+    id: 303,
+    name: 'Perimeter Without Radius Field',
+    latitude: 6.922,
+    longitude: 122.072,
+    radius_meters: null,
+    geometry_type: 'perimeter',
+    corridor_coordinates: perimeterRing,
+    hazard_type: 'building_fire',
+    severity_level: 'high',
+  },
+]);
+const restoredNoRad = getOfflineHazardsExtended();
+assert.strictEqual(restoredNoRad.length, 1);
+assert.strictEqual(restoredNoRad[0].radius_meters, 150, 'Missing radius_meters must default cleanly to 150');
 console.log('✅ Extended hazard corridors and perimeter GeoJSON persistence verified.\n');
 
 // 6. Dynamic Road Network Sync from API

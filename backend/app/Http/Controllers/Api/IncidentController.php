@@ -871,13 +871,16 @@ class IncidentController extends Controller
             $effectiveGeometryType,
             $normalizedCorridorCoords
         ) {
-            // Mark incident as validated
+            // Mark incident as validated and sync official geometry onto the incident record
             $incident->update([
                 'status' => 'approved',
                 'validation_status' => 'cdrrmo_validated',
                 'reviewed_by' => $reviewerId,
                 'reviewed_at' => now(),
                 'review_note' => $validated['note'] ?? $incident->review_note,
+                'geometry_type' => $effectiveGeometryType,
+                'radius_meters' => (int) ($validated['radius_meters'] ?? $incident->radius_meters ?? 75),
+                'corridor_coordinates' => $normalizedCorridorCoords,
             ]);
 
             if ($existingHazard) {

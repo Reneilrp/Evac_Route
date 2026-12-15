@@ -615,7 +615,6 @@ const MapViewer = React.memo(({
         {...viewState}
         onMove={evt => setViewState(evt.viewState)}
         onLoad={refreshPerimeterAffectedRoads}
-        onIdle={refreshPerimeterAffectedRoads}
         onMoveEnd={refreshPerimeterAffectedRoads}
         onClick={handleMapClick}
         maxBounds={isolateZamboanga ? ZAMBOANGA_MAX_BOUNDS : undefined}

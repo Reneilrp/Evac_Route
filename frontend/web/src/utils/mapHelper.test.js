@@ -116,6 +116,13 @@ describe('Area Perimeter Geometry & Road-Snapped Hull Helpers', () => {
     expect(parsed).toHaveLength(4);
     expect(parsed[0]).toEqual(parsed[3]);
     expect(parseHazardCoordinates({ geometry_type: 'perimeter', corridor_coordinates: 'not-json' })).toBeNull();
+    // Degenerate duplicate-vertex input [A, A, B] must return null
+    expect(
+      parseHazardCoordinates({
+        geometry_type: 'perimeter',
+        corridor_coordinates: [[122.075, 6.920], [122.075, 6.920], [122.080, 6.920]],
+      })
+    ).toBeNull();
   });
 
   test('isPointInPolygon and doesSegmentIntersectPolygon detect interior and piercing segments', () => {

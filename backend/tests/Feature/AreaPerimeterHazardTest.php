@@ -68,6 +68,24 @@ class AreaPerimeterHazardTest extends TestCase
 
         $response->assertStatus(422);
         $response->assertJsonValidationErrors(['corridor_coordinates']);
+
+        // Degenerate duplicate-vertex ring [A, A, B] must also be rejected
+        $dupResponse = $this->postJson('/api/hazards', [
+            'name' => 'Degenerate Duplicate Vertices',
+            'latitude' => 6.9214,
+            'longitude' => 122.0775,
+            'radius_meters' => 200,
+            'geometry_type' => 'perimeter',
+            'corridor_coordinates' => [
+                [122.0750, 6.9200],
+                [122.0750, 6.9200],
+                [122.0800, 6.9200],
+            ],
+            'hazard_type' => 'flood',
+            'severity_level' => 'high',
+        ]);
+        $dupResponse->assertStatus(422);
+        $dupResponse->assertJsonValidationErrors(['corridor_coordinates']);
     }
 
     public function test_hazard_created_broadcast_payload_includes_geometry_type_and_corridor_coordinates(): void

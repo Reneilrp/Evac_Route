@@ -107,7 +107,15 @@ export default function IncidentReportCard({
       {/* Location, Geometry & Time */}
       <Text style={{ fontSize: 11, color: colors.textMuted, marginBottom: 10 }}>
         📍 {parseFloat(item.latitude).toFixed(4)}, {parseFloat(item.longitude).toFixed(4)}
-        {item.geometry_type ? ` • ${item.geometry_type === 'road_corridor' ? '🛣️ Road Corridor' : '🔘 Circle Radius'} (${item.radius_meters || 50}m)` : ''}
+        {item.geometry_type
+          ? ` • ${
+              item.geometry_type === 'perimeter'
+                ? '⬠ Area Perimeter'
+                : item.geometry_type === 'road_corridor'
+                ? '🛣️ Road Corridor'
+                : '🔘 Circle Radius'
+            } (${item.radius_meters || 50}m)`
+          : ''}
         {' • '}{formattedDate}
       </Text>
 
