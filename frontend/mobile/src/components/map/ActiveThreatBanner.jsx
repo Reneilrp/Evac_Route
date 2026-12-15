@@ -19,6 +19,8 @@ export default function ActiveThreatBanner({
   setDismissedAlertKey,
   activeAlertKey,
   activeDisasterNearUser,
+  residentHazardAlert = null,
+  onOpenSOS = null,
   geofencePrompt,
   setGeofencePrompt,
   dismissedSheltersRef,
@@ -117,8 +119,116 @@ export default function ActiveThreatBanner({
         </View>
       )}
 
-      {/* ─── Disaster Proximity Recommendation Banner ─── */}
-      {showAlertBanner && !activeSiegeThreat && activeDisasterNearUser && (
+      {/* ─── Priority 1A & 1B: Physically Inside Active Hazard Perimeter / Zone (Persistent, High-Contrast + SOS) ─── */}
+      {showAlertBanner && !activeSiegeThreat && residentHazardAlert && (residentHazardAlert.tier === 'inside_impassable' || residentHazardAlert.tier === 'inside_caution') && residentHazardAlert.hazard && (
+        <View
+          accessibilityRole="alert"
+          style={{
+            position: 'absolute',
+            top: 100,
+            left: 16,
+            right: 16,
+            backgroundColor: residentHazardAlert.tier === 'inside_impassable' ? '#7f1d1d' : '#78350f',
+            borderRadius: 16,
+            padding: 14,
+            borderWidth: 2,
+            borderColor: residentHazardAlert.tier === 'inside_impassable' ? '#ef4444' : '#f59e0b',
+            zIndex: 55,
+            elevation: 12,
+            shadowColor: '#000',
+            shadowOffset: { width: 0, height: 6 },
+            shadowOpacity: 0.5,
+            shadowRadius: 8,
+          }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' }}>
+            <View style={{ flex: 1 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4, gap: 6 }}>
+                <AlertTriangle color="#ffffff" size={18} />
+                <Text style={{ color: '#ffffff', fontWeight: '900', fontSize: 13, flex: 1 }}>
+                  {residentHazardAlert.tier === 'inside_impassable'
+                    ? `🚨 YOU ARE INSIDE AN ACTIVE ${(residentHazardAlert.hazard.hazard_type || 'HAZARD').replace(/_/g, ' ').toUpperCase()} ${residentHazardAlert.geometryLabel}: ${(residentHazardAlert.hazard.name || '').toUpperCase()}`
+                    : `⚠️ INSIDE ${(residentHazardAlert.hazard.hazard_type || 'HAZARD').replace(/_/g, ' ').toUpperCase()} CAUTION ${residentHazardAlert.geometryLabel}: ${(residentHazardAlert.hazard.name || '').toUpperCase()}`}
+                </Text>
+              </View>
+              <Text
+                style={{
+                  color: residentHazardAlert.tier === 'inside_impassable' ? '#fef2f2' : '#fffbeb',
+                  fontSize: 12,
+                  lineHeight: 17,
+                  fontWeight: '600',
+                  marginBottom: 10,
+                }}
+              >
+                {residentHazardAlert.tier === 'inside_impassable'
+                  ? `Roads in this vicinity are hazardous. Evacuate along the shortest route out toward ${activeTargetShelter?.name || 'Nearest Shelter'} (${distanceKm} km), or call SOS if trapped.`
+                  : `Roads in this vicinity are not recommended for regular travel. Proceed with caution or navigate out toward ${activeTargetShelter?.name || 'Nearest Shelter'} (${distanceKm} km).`}
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Safe route out to nearest shelter"
+                  onPress={() => handleOneClickEvacuate(activeTargetShelter)}
+                  style={{
+                    flex: 1.4,
+                    minHeight: 56,
+                    backgroundColor: residentHazardAlert.tier === 'inside_impassable' ? '#dc2626' : '#d97706',
+                    paddingVertical: 12,
+                    paddingHorizontal: 12,
+                    borderRadius: 12,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    borderWidth: 1,
+                    borderColor: 'rgba(255,255,255,0.35)',
+                  }}
+                >
+                  <Navigation color="#ffffff" size={16} />
+                  <Text style={{ color: '#ffffff', fontWeight: '900', fontSize: 12 }}>
+                    ⚡ SAFE ROUTE OUT ({distanceKm} km)
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Call emergency SOS"
+                  onPress={onOpenSOS || callEmergencyHotline}
+                  style={{
+                    flex: 0.85,
+                    minHeight: 56,
+                    backgroundColor: '#111827',
+                    paddingVertical: 12,
+                    paddingHorizontal: 10,
+                    borderRadius: 12,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    borderWidth: 1.5,
+                    borderColor: '#f87171',
+                  }}
+                >
+                  <Phone color="#fecaca" size={16} />
+                  <Text style={{ color: '#ffffff', fontWeight: '900', fontSize: 12 }}>
+                    🆘 {residentHazardAlert.tier === 'inside_impassable' ? 'CALL SOS' : 'SOS'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Dismiss hazard perimeter alert"
+              onPress={() => setDismissedAlertKey(activeAlertKey)}
+              style={{ padding: 6, marginLeft: 6 }}
+            >
+              <X size={18} color="#ffffff" />
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
+      {/* ─── Priority 2: Disaster Proximity Recommendation Banner (Nearby / Outside within 300m) ─── */}
+      {showAlertBanner && !activeSiegeThreat && (!residentHazardAlert || residentHazardAlert.tier === 'nearby' || residentHazardAlert.tier === 'clear') && activeDisasterNearUser && (
         <View style={{
           position: 'absolute',
           top: 100,
@@ -145,13 +255,16 @@ export default function ActiveThreatBanner({
                 </Text>
               </View>
               <Text style={{ color: '#fff7ed', fontSize: 11.5, lineHeight: 16, fontWeight: '600', marginBottom: 8 }}>
-                Hazard inside location radius ({distanceKm} km to {activeTargetShelter?.name || 'Nearest Shelter'}).
+                {activeDisasterNearUser.geometry_type === 'perimeter'
+                  ? `Active ${(activeDisasterNearUser.hazard_type || 'hazard').replace(/_/g, ' ')} perimeter nearby — passing through this area is not recommended (${distanceKm} km to ${activeTargetShelter?.name || 'Nearest Shelter'}).`
+                  : `Hazard inside location radius (${distanceKm} km to ${activeTargetShelter?.name || 'Nearest Shelter'}).`}
               </Text>
               <TouchableOpacity
                 onPress={() => handleOneClickEvacuate(activeTargetShelter)}
                 style={{
                   backgroundColor: '#ea580c',
-                  paddingVertical: 9,
+                  minHeight: 48,
+                  paddingVertical: 10,
                   paddingHorizontal: 12,
                   borderRadius: 10,
                   flexDirection: 'row',

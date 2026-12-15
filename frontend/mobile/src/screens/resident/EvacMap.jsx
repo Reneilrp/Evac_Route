@@ -51,7 +51,9 @@ import {
   buildHazardGeoJSONFeature,
   createCirclePolygon,
   createHazardRoadCorridorLine,
+  isPointInHazard,
 } from '../../utils/zamboangaGeo';
+import { classifyResidentHazardAlert } from '../../utils/perimeterAlertHelper';
 import NavigationPuck from '../../components/rescue/NavigationPuck';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -183,13 +185,11 @@ export default function EvacMap({ navigation, route }) {
 
     for (const h of hazards) {
       if (h.is_active === true || h.is_active === 1 || h.is_active === '1' || h.is_active === undefined) {
-        const hLat = parseFloat(h.latitude);
-        const hLng = parseFloat(h.longitude);
-        const rad = parseFloat(h.radius_meters || 150);
-        const distToDest = getDistanceMeters(destLat, destLng, hLat, hLng);
-
-        // Destination is within hazard radius + 500m warning buffer zone
-        if (distToDest <= rad + 500) {
+        if (isPointInHazard([destLng, destLat], h, 500)) {
+          const hLat = parseFloat(h.latitude);
+          const hLng = parseFloat(h.longitude);
+          const rad = parseFloat(h.radius_meters || 150);
+          const distToDest = getDistanceMeters(destLat, destLng, hLat, hLng);
           return { hazard: h, distToDest: Math.round(distToDest), rad };
         }
       }
@@ -640,18 +640,12 @@ export default function EvacMap({ navigation, route }) {
     }
   }, [activeUserLocation]);
 
-  // ─── Proximity Hazard & Threat Protocol Analysis ───
-  const activeThreatsNearUser = useMemo(() => {
-    return (activeUserLocation && hazards && hazards.length > 0)
-      ? hazards.filter(h => {
-          const hLat = parseFloat(h.latitude);
-          const hLng = parseFloat(h.longitude);
-          const radius = parseFloat(h.radius_meters || 500);
-          const dist = getDistanceMeters(activeUserLocation[1], activeUserLocation[0], hLat, hLng);
-          return dist <= radius + 300; // Inside hazard zone or 300m buffer
-        })
-      : [];
-  }, [activeUserLocation, hazards]);
+  // ─── Proximity Hazard & Threat Protocol Analysis (Shape-Aware: Circle, Corridor, Perimeter) ───
+  const residentHazardAlert = useMemo(() => {
+    return classifyResidentHazardAlert(activeUserLocation, hazards, transportationMode);
+  }, [activeUserLocation, hazards, transportationMode]);
+
+  const activeThreatsNearUser = residentHazardAlert.nearbyHazards;
 
   // ─── Automated Geofence Arrival Detection (<= 80 meters) ───
   useEffect(() => {
@@ -719,21 +713,18 @@ export default function EvacMap({ navigation, route }) {
               !(h.disaster_category === 'man_made' && h.severity_level === 'high')) {
             return false;
           }
-          const hLat = parseFloat(h.latitude);
-          const hLng = parseFloat(h.longitude);
-          const radius = parseFloat(h.radius_meters || 500);
-          const dist = getDistanceMeters(activeUserLocation[1], activeUserLocation[0], hLat, hLng);
-          return dist <= radius + 300; // Inside siege zone or 300m crossfire danger buffer
+          return isPointInHazard(activeUserLocation, h, 300); // Inside siege zone/perimeter or 300m crossfire buffer
         })
       : false;
   }, [activeUserLocation, hazards]);
 
   const activeDisasterNearUser = useMemo(() => {
+    if (residentHazardAlert.hazard) return residentHazardAlert.hazard;
     return activeThreatsNearUser.find(h =>
-      ['flood', 'landslide', 'typhoon', 'tsunami', 'fire', 'explosion'].includes(h.hazard_type) ||
+      ['flood', 'landslide', 'typhoon', 'tsunami', 'fire', 'building_fire', 'explosion', 'road_block'].includes(h.hazard_type) ||
       h.severity_level === 'high' || h.severity_level === 'critical'
     );
-  }, [activeThreatsNearUser]);
+  }, [residentHazardAlert, activeThreatsNearUser]);
 
   // Earthquake Broadcast Warning Detector (Manual Hazards & Live USGS Feed)
   const activeEarthquakeHazard = (hazards && hazards.length > 0)
@@ -836,7 +827,11 @@ export default function EvacMap({ navigation, route }) {
     }
   }, [activeEarthquakeEvent, hasDismissedEarthquakeModal]);
 
-  const activeAlertKey = activeSiegeThreat?.id || activeDisasterNearUser?.id || null;
+  const activeAlertKey = activeSiegeThreat?.id
+    ? `siege-${activeSiegeThreat.id}`
+    : residentHazardAlert.hazard?.id
+    ? `${residentHazardAlert.tier}-${residentHazardAlert.hazard.id}`
+    : activeDisasterNearUser?.id || null;
   const [dismissedAlertKey, setDismissedAlertKey] = useState(null);
 
   // Auto-launch custom Siege Safety Modal once on app open ONLY if resident is actually inside a siege hazard zone
@@ -852,15 +847,15 @@ export default function EvacMap({ navigation, route }) {
     }
   }, [isResidentInsideSiege, activeSiegeThreat]);
 
-  // Auto-dismiss disaster alert banners after 8 seconds, but keep Siege Threat banners ALWAYS VISIBLE
+  // Auto-dismiss nearby advisory banners after 8 seconds, but keep Siege and physically-inside Perimeter/Zone banners PERSISTENT
   useEffect(() => {
-    if (activeAlertKey && !activeSiegeThreat) {
+    if (activeAlertKey && !activeSiegeThreat && !residentHazardAlert.isPersistent) {
       const timer = setTimeout(() => {
         setDismissedAlertKey(activeAlertKey);
       }, 8000);
       return () => clearTimeout(timer);
     }
-  }, [activeAlertKey, activeSiegeThreat]);
+  }, [activeAlertKey, activeSiegeThreat, residentHazardAlert.isPersistent]);
 
   const showAlertBanner = Boolean(activeAlertKey && dismissedAlertKey !== activeAlertKey);
 
@@ -1185,11 +1180,7 @@ export default function EvacMap({ navigation, route }) {
                 );
                 const intersectsActiveHazard = (hazards || []).some((h) => {
                   if (!h || h.is_active === false || h.is_active === 0) return false;
-                  const hLat = parseFloat(h.latitude);
-                  const hLng = parseFloat(h.longitude);
-                  const rad = parseFloat(h.radius_meters || 120);
-                  if (Number.isNaN(hLat) || Number.isNaN(hLng)) return false;
-                  return cachedEntry.path.some((pt) => getDistanceMeters(pt[1], pt[0], hLat, hLng) <= rad);
+                  return cachedEntry.path.some((pt) => isPointInHazard(pt, h, 0));
                 });
                 if (originDrift <= 400 && !intersectsActiveHazard && cachedEntry.mode === transportationMode) {
                   result = {
@@ -1978,6 +1969,8 @@ export default function EvacMap({ navigation, route }) {
         setDismissedAlertKey={setDismissedAlertKey}
         activeAlertKey={activeAlertKey}
         activeDisasterNearUser={activeDisasterNearUser}
+        residentHazardAlert={residentHazardAlert}
+        onOpenSOS={() => setShowSOSModal(true)}
         geofencePrompt={geofencePrompt}
         setGeofencePrompt={setGeofencePrompt}
         dismissedSheltersRef={dismissedSheltersRef}

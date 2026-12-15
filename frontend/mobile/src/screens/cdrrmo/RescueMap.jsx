@@ -1588,7 +1588,7 @@ export default function RescueMap({ navigation, route }) {
           </Mapbox.ShapeSource>
         )}
 
-        {/* Active Disaster Hazards: 2-Mode Rendering (Circle Radius Zone & Road-Snapped Corridor) */}
+        {/* Active Disaster Hazards: 3-Mode Rendering (Circle Radius, Road-Snapped Corridor & Area Perimeter) */}
         {hazardLinesFeatureCollection && (
           <Mapbox.ShapeSource
             id="hazard-lines-source"
