@@ -6,6 +6,7 @@ export default function HazardFormModal({
   initialRadius = 50,
   initialGeometryType = 'circle',
   initialCorridorCoords = null,
+  affectedRoadCount = 0,
   initialName = '',
   initialHazardType = 'flood',
   initialSeverityLevel = 'medium',
@@ -37,7 +38,10 @@ export default function HazardFormModal({
       name, 
       radius_meters: parseFloat(radius) || 50,
       geometry_type: geometryType,
-      corridor_coordinates: geometryType === 'road_corridor' ? initialCorridorCoords : null,
+      corridor_coordinates:
+        geometryType === 'road_corridor' || geometryType === 'perimeter'
+          ? initialCorridorCoords
+          : null,
       hazard_type: hazardType,
       severity_level: severityLevel,
       estimated_duration_hours: null,
@@ -148,7 +152,12 @@ export default function HazardFormModal({
           <div className="flex items-center justify-between px-3 py-2 bg-gray-50 dark:bg-slate-800/50 rounded-lg border border-gray-200/80 dark:border-slate-700/60 text-xs">
             <span className="font-medium text-gray-500 dark:text-slate-400">Geometry Mode:</span>
             <span className="font-bold flex items-center gap-1.5 text-gray-800 dark:text-slate-200">
-              {geometryType === 'road_corridor' ? (
+              {geometryType === 'perimeter' ? (
+                <>
+                  <span>⬠</span>
+                  <span>Area Perimeter (Road-Snapped Vicinity)</span>
+                </>
+              ) : geometryType === 'road_corridor' ? (
                 <>
                   <span>🛣️</span>
                   <span>Road Path (Highway Corridor)</span>
@@ -164,7 +173,11 @@ export default function HazardFormModal({
           <div>
             <div className="flex justify-between items-center mb-1">
               <label className="block text-sm font-semibold text-gray-700 dark:text-slate-350">
-                {geometryType === 'road_corridor' ? 'Road Corridor Reach' : 'Danger Radius'}
+                {geometryType === 'perimeter'
+                  ? 'Perimeter Reach'
+                  : geometryType === 'road_corridor'
+                  ? 'Road Corridor Reach'
+                  : 'Danger Radius'}
               </label>
               <span className="text-[11px] font-mono text-gray-400 dark:text-slate-500">
                 Interactive Map Trace
@@ -183,7 +196,9 @@ export default function HazardFormModal({
               </div>
             </div>
             <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-1">
-              {geometryType === 'road_corridor'
+              {geometryType === 'perimeter'
+                ? `Road-snapped vicinity perimeter enclosing ${affectedRoadCount} road segment${affectedRoadCount === 1 ? '' : 's'}${initialCorridorCoords?.length ? ` (${initialCorridorCoords.length - 1} vertices)` : ''}.`
+                : geometryType === 'road_corridor'
                 ? `Measured and snapped strictly along the road network based on your map trace${initialCorridorCoords?.length ? ` (${initialCorridorCoords.length} waypoints)` : ''}.`
                 : 'Measured dynamically from the center pin to your selected perimeter.'}
             </p>

@@ -10,6 +10,8 @@ import { buildSimulationRoadGeoJSON, getSimulationOverlayGeoJSON } from '../../u
 import {
   createCirclePolygon,
   createHazardRoadCorridorLine,
+  parseHazardCoordinates,
+  clipRoadsToPerimeterPolygons,
   ZAMBOANGA_CENTER,
   ZAMBOANGA_MAX_BOUNDS,
   ZAMBOANGA_MIN_ZOOM,
@@ -56,6 +58,8 @@ const MapViewer = React.memo(({
   drawingRadiusMeters = 50,
   hazardPinGeometryMode = 'circle',
   drawingCorridorCoords = null,
+  drawingAffectedRoads = [],
+  drawingPerimeterFallback = false,
   handleMapMouseMove = null,
   drawingEnd = null,
   showRoadNetwork = true,
@@ -454,17 +458,27 @@ const MapViewer = React.memo(({
       const lat = parseFloat(h.latitude);
       const rad = parseFloat(h.radius_meters || 50);
 
-      let parsedCorridor = h.corridor_coordinates;
-      if (typeof parsedCorridor === 'string') {
-        try { parsedCorridor = JSON.parse(parsedCorridor); } catch { parsedCorridor = null; }
-      }
+      const parsedCoords = parseHazardCoordinates(h);
+      const isPerimeter = h.geometry_type === 'perimeter' && Array.isArray(parsedCoords) && parsedCoords.length >= 4;
       const isRoadCorridor =
-        h.geometry_type === 'road_corridor' ||
-        (Array.isArray(parsedCorridor) && parsedCorridor.length >= 2);
+        !isPerimeter &&
+        (h.geometry_type === 'road_corridor' ||
+          (h.geometry_type !== 'perimeter' && Array.isArray(parsedCoords) && parsedCoords.length >= 2));
 
-      const geomFeat = isRoadCorridor
-        ? createHazardRoadCorridorLine([lng, lat], rad, roadLineStrings, parsedCorridor)
-        : createCirclePolygon([lng, lat], rad);
+      let geomFeat;
+      if (isPerimeter) {
+        geomFeat = {
+          type: 'Feature',
+          geometry: {
+            type: 'Polygon',
+            coordinates: [parsedCoords],
+          },
+        };
+      } else if (isRoadCorridor) {
+        geomFeat = createHazardRoadCorridorLine([lng, lat], rad, roadLineStrings, parsedCoords);
+      } else {
+        geomFeat = createCirclePolygon([lng, lat], rad);
+      }
 
       return {
         ...geomFeat,
@@ -474,7 +488,7 @@ const MapViewer = React.memo(({
           hazard_type: h.hazard_type,
           severity_level: h.severity_level,
           radius: h.radius_meters,
-          geometry_type: isRoadCorridor ? 'road_corridor' : 'circle',
+          geometry_type: isPerimeter ? 'perimeter' : isRoadCorridor ? 'road_corridor' : 'circle',
         }
       };
     };
@@ -484,6 +498,85 @@ const MapViewer = React.memo(({
       susceptibleGeoJSON: { type: 'FeatureCollection', features: susceptible.map(buildFeature) }
     };
   }, [displayHazards, roadNetwork]);
+
+  const [perimeterAffectedRoadsGeoJSON, setPerimeterAffectedRoadsGeoJSON] = useState({
+    type: 'FeatureCollection',
+    features: [],
+  });
+
+  const refreshPerimeterAffectedRoads = useCallback(() => {
+    const activePerimeters = (displayHazards || []).filter(
+      (h) => h && h.is_active && h.geometry_type === 'perimeter'
+    );
+    if (activePerimeters.length === 0) {
+      setPerimeterAffectedRoadsGeoJSON((prev) =>
+        prev.features.length === 0 ? prev : { type: 'FeatureCollection', features: [] }
+      );
+      return;
+    }
+
+    const lines = [];
+    if (roadNetwork?.edges) {
+      for (const edge of roadNetwork.edges) {
+        let g = edge.geometry;
+        if (typeof g === 'string') {
+          try { g = JSON.parse(g); } catch { g = null; }
+        }
+        if (Array.isArray(g) && g.length >= 2) lines.push(g);
+      }
+    }
+
+    const map = mapRef.current?.getMap ? mapRef.current.getMap() : mapRef.current;
+    if (map) {
+      if (typeof map.querySourceFeatures === 'function') {
+        try {
+          const srcFeats = map.querySourceFeatures('composite', { sourceLayer: 'road' });
+          for (const feat of srcFeats) {
+            if (feat.geometry?.type === 'LineString' && feat.geometry.coordinates?.length >= 2) {
+              lines.push(feat.geometry.coordinates);
+            } else if (feat.geometry?.type === 'MultiLineString' && Array.isArray(feat.geometry.coordinates)) {
+              for (const sub of feat.geometry.coordinates) {
+                if (Array.isArray(sub) && sub.length >= 2) lines.push(sub);
+              }
+            }
+          }
+        } catch {
+          // Ignore when composite source is unavailable
+        }
+      }
+      if (typeof map.queryRenderedFeatures === 'function') {
+        try {
+          const rendered = map.queryRenderedFeatures();
+          for (const feat of rendered) {
+            const layerId = (feat.layer?.id || '').toLowerCase();
+            const sourceLayer = (feat.sourceLayer || '').toLowerCase();
+            if (
+              sourceLayer.includes('road') ||
+              layerId.includes('road') ||
+              layerId.includes('street') ||
+              layerId.includes('highway')
+            ) {
+              if (feat.geometry?.type === 'LineString' && feat.geometry.coordinates?.length >= 2) {
+                lines.push(feat.geometry.coordinates);
+              } else if (feat.geometry?.type === 'MultiLineString' && Array.isArray(feat.geometry.coordinates)) {
+                for (const sub of feat.geometry.coordinates) {
+                  if (Array.isArray(sub) && sub.length >= 2) lines.push(sub);
+                }
+              }
+            }
+          }
+        } catch {
+          // Ignore if map style not yet ready
+        }
+      }
+    }
+
+    setPerimeterAffectedRoadsGeoJSON(clipRoadsToPerimeterPolygons(lines, activePerimeters));
+  }, [displayHazards, roadNetwork, mapRef]);
+
+  useEffect(() => {
+    refreshPerimeterAffectedRoads();
+  }, [refreshPerimeterAffectedRoads, mapStyle]);
 
   const demographicsGeoJSON = useMemo(() => ({
     type: 'FeatureCollection',
@@ -521,6 +614,9 @@ const MapViewer = React.memo(({
         ref={mapRef}
         {...viewState}
         onMove={evt => setViewState(evt.viewState)}
+        onLoad={refreshPerimeterAffectedRoads}
+        onIdle={refreshPerimeterAffectedRoads}
+        onMoveEnd={refreshPerimeterAffectedRoads}
         onClick={handleMapClick}
         maxBounds={isolateZamboanga ? ZAMBOANGA_MAX_BOUNDS : undefined}
         minZoom={isolateZamboanga ? ZAMBOANGA_MIN_ZOOM : 2}
@@ -898,6 +994,43 @@ const MapViewer = React.memo(({
           </Source>
         )}
 
+        {/* Mode 3: Highlighted Enclosed Streets Inside Active Area Perimeters */}
+        {shouldRenderHazards && perimeterAffectedRoadsGeoJSON.features.length > 0 && (
+          <Source id="perimeter-affected-roads-source" type="geojson" data={perimeterAffectedRoadsGeoJSON}>
+            <Layer
+              id="perimeter-affected-roads-casing"
+              type="line"
+              paint={{
+                'line-color': '#0f172a',
+                'line-width': 7,
+                'line-opacity': 0.9,
+                'line-cap': 'round',
+                'line-join': 'round',
+              }}
+            />
+            <Layer
+              id="perimeter-affected-roads-core"
+              type="line"
+              paint={{
+                'line-color': [
+                  'match',
+                  ['get', 'hazard_type'],
+                  'flood', ['match', ['get', 'severity_level'], 'low', '#f59e0b', 'medium', '#f59e0b', 'high', '#ef4444', 'critical', '#dc2626', '#f59e0b'],
+                  'landslide', ['match', ['get', 'severity_level'], 'low', '#f59e0b', 'medium', '#f59e0b', 'high', '#ef4444', 'critical', '#dc2626', '#f59e0b'],
+                  'road_block', ['match', ['get', 'severity_level'], 'low', '#f59e0b', 'medium', '#f59e0b', 'high', '#ef4444', 'critical', '#dc2626', '#ef4444'],
+                  'building_fire', '#ef4444',
+                  'fire', '#ef4444',
+                  '#ef4444'
+                ],
+                'line-width': 4,
+                'line-opacity': 0.95,
+                'line-cap': 'round',
+                'line-join': 'round',
+              }}
+            />
+          </Source>
+        )}
+
         {/* Flood Susceptibility Zones (Prone Areas / Passive) */}
         {shouldRenderHazards && susceptibleGeoJSON.features.length > 0 && (
           <Source id="susceptible-source" type="geojson" data={susceptibleGeoJSON}>
@@ -1156,13 +1289,21 @@ const MapViewer = React.memo(({
             )}
           </Marker>
         )}
-        {/* Dynamic 2-Mode Hazard Pinning Preview (Mode 1: Circle Radius | Mode 2: Road-Snapped Corridor) */}
+        {/* Dynamic 3-Mode Hazard Pinning Preview (Circle Radius | Road-Snapped Corridor | Area Perimeter) */}
         {pendingLocation && isDrawingRadius && drawingRadiusMeters > 0 && (
           <Source
             id="drawing-hazard-source"
             type="geojson"
             data={
-              hazardPinGeometryMode === 'road_corridor'
+              hazardPinGeometryMode === 'perimeter' && Array.isArray(drawingCorridorCoords) && drawingCorridorCoords.length >= 4
+                ? {
+                    type: 'Feature',
+                    geometry: {
+                      type: 'Polygon',
+                      coordinates: [drawingCorridorCoords],
+                    },
+                  }
+                : hazardPinGeometryMode === 'road_corridor'
                 ? createHazardRoadCorridorLine(
                     [pendingLocation.longitude, pendingLocation.latitude],
                     drawingRadiusMeters,
@@ -1175,7 +1316,7 @@ const MapViewer = React.memo(({
                   )
             }
           >
-            {hazardPinGeometryMode === 'circle' ? (
+            {hazardPinGeometryMode === 'circle' || hazardPinGeometryMode === 'perimeter' ? (
               <>
                 <Layer
                   id="drawing-hazard-circle-fill"
@@ -1183,7 +1324,7 @@ const MapViewer = React.memo(({
                   type="fill"
                   paint={{
                     'fill-color': '#ef4444',
-                    'fill-opacity': 0.22,
+                    'fill-opacity': hazardPinGeometryMode === 'perimeter' ? 0.25 : 0.22,
                   }}
                 />
                 <Layer
@@ -1192,7 +1333,7 @@ const MapViewer = React.memo(({
                   type="line"
                   paint={{
                     'line-color': '#ef4444',
-                    'line-width': 2.5,
+                    'line-width': hazardPinGeometryMode === 'perimeter' ? 3 : 2.5,
                     'line-dasharray': ['literal', [3, 2]],
                   }}
                 />
@@ -1228,10 +1369,49 @@ const MapViewer = React.memo(({
           </Source>
         )}
 
+        {/* Live Enclosed Roads Preview while Sizing an Area Perimeter */}
+        {pendingLocation && isDrawingRadius && hazardPinGeometryMode === 'perimeter' && drawingAffectedRoads.length > 0 && (
+          <Source
+            id="drawing-perimeter-roads-source"
+            type="geojson"
+            data={{
+              type: 'FeatureCollection',
+              features: drawingAffectedRoads.map((coords) => ({
+                type: 'Feature',
+                geometry: { type: 'LineString', coordinates: coords },
+                properties: {},
+              })),
+            }}
+          >
+            <Layer
+              id="drawing-perimeter-roads-casing"
+              type="line"
+              paint={{
+                'line-color': '#000000',
+                'line-width': 7.5,
+                'line-opacity': 0.85,
+                'line-cap': 'round',
+                'line-join': 'round',
+              }}
+            />
+            <Layer
+              id="drawing-perimeter-roads-core"
+              type="line"
+              paint={{
+                'line-color': '#f59e0b',
+                'line-width': 4,
+                'line-opacity': 0.98,
+                'line-cap': 'round',
+                'line-join': 'round',
+              }}
+            />
+          </Source>
+        )}
+
         {/* Dynamic Hazard Radius Guide Line / Road End Marker */}
         {pinMode === 'hazard' && pendingLocation && isDrawingRadius && drawingEnd && (
           <>
-            {hazardPinGeometryMode === 'circle' && (
+            {(hazardPinGeometryMode === 'circle' || hazardPinGeometryMode === 'perimeter') && (
               <Source
                 id="drawing-hazard-radius-line"
                 type="geojson"
@@ -1260,7 +1440,14 @@ const MapViewer = React.memo(({
             <Marker longitude={drawingEnd.longitude} latitude={drawingEnd.latitude} anchor="left">
               <div className="ml-2 px-2 py-0.5 bg-gray-950/90 text-amber-300 font-mono text-[11px] font-black rounded-md border border-amber-500/60 shadow-xl whitespace-nowrap pointer-events-none flex items-center gap-1.5 backdrop-blur-sm">
                 <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-ping" />
-                {hazardPinGeometryMode === 'road_corridor' ? (
+                {hazardPinGeometryMode === 'perimeter' ? (
+                  <span>
+                    ⬠ {drawingRadiusMeters}m perimeter •{' '}
+                    {drawingPerimeterFallback && drawingAffectedRoads.length === 0
+                      ? 'open area'
+                      : `${drawingAffectedRoads.length} roads affected`}
+                  </span>
+                ) : hazardPinGeometryMode === 'road_corridor' ? (
                   <span>🛣️ {drawingRadiusMeters}m road corridor (Snapped to Highway/Road)</span>
                 ) : (
                   <span>⭕ {drawingRadiusMeters}m radius circle ({drawingRadiusMeters * 2}m diameter)</span>

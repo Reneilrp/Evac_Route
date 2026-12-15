@@ -39,6 +39,7 @@ import {
   sliceLineStringByDistance,
   traceRoadSegmentBetweenPoints,
   fetchMapboxRoadCorridor,
+  buildRoadSnappedPerimeter,
   ZAMBOANGA_CENTER,
   ZAMBOANGA_MAX_BOUNDS,
   ZAMBOANGA_MIN_ZOOM,
@@ -130,9 +131,12 @@ export default function MapDashboard() {
 
   const [isDrawingRadius, setIsDrawingRadius] = useState(false);
   const [drawingRadiusMeters, setDrawingRadiusMeters] = useState(50);
-  const [hazardPinGeometryMode, setHazardPinGeometryMode] = useState('circle'); // 'circle' | 'road_corridor'
+  const [hazardPinGeometryMode, setHazardPinGeometryMode] = useState('circle'); // 'circle' | 'road_corridor' | 'perimeter'
   const [drawingCorridorCoords, setDrawingCorridorCoords] = useState(null);
+  const [drawingAffectedRoads, setDrawingAffectedRoads] = useState([]);
+  const [drawingPerimeterFallback, setDrawingPerimeterFallback] = useState(false);
   const corridorDebounceRef = useRef(null);
+  const perimeterRafRef = useRef(null);
 
   const [drawingEnd, setDrawingEnd] = useState(null);
   const [showLocalSimulation, setShowLocalSimulation] = useState(false);
@@ -230,8 +234,28 @@ export default function MapDashboard() {
     staleTime: Infinity,
   });
 
-  const getNearbyRoadLineStrings = useCallback((lng, lat) => {
+  const getNearbyRoadLineStrings = useCallback((lng, lat, reachMeters = 350) => {
     const lines = [];
+    const marginMeters = Math.max(250, reachMeters + 250);
+    const cosLat = Math.cos((lat * Math.PI) / 180);
+    const dLat = marginMeters / 110540;
+    const dLng = marginMeters / (111320 * (cosLat > 0.01 ? cosLat : 1));
+    const minLng = lng - dLng;
+    const maxLng = lng + dLng;
+    const minLat = lat - dLat;
+    const maxLat = lat + dLat;
+
+    const pushLineIfNear = (coords) => {
+      if (!Array.isArray(coords) || coords.length < 2) return;
+      for (let i = 0; i < coords.length; i++) {
+        const [cLng, cLat] = coords[i];
+        if (cLng >= minLng && cLng <= maxLng && cLat >= minLat && cLat <= maxLat) {
+          lines.push(coords);
+          return;
+        }
+      }
+    };
+
     if (roadNetwork?.edges) {
       for (const edge of roadNetwork.edges) {
         let coords = edge.geometry;
@@ -244,45 +268,125 @@ export default function MapDashboard() {
       }
     }
     const map = mapRef.current?.getMap ? mapRef.current.getMap() : mapRef.current;
-    if (map && typeof map.project === 'function' && typeof map.queryRenderedFeatures === 'function') {
-      try {
-        const pt = map.project([lng, lat]);
-        const bbox = [
-          [pt.x - 160, pt.y - 160],
-          [pt.x + 160, pt.y + 160],
-        ];
-        const rendered = map.queryRenderedFeatures(bbox);
-        for (const feat of rendered) {
-          const layerId = (feat.layer?.id || '').toLowerCase();
-          const sourceLayer = (feat.sourceLayer || '').toLowerCase();
-          const isRoad =
-            sourceLayer.includes('road') ||
-            layerId.includes('road') ||
-            layerId.includes('street') ||
-            layerId.includes('highway') ||
-            layerId.includes('bridge') ||
-            layerId.includes('tunnel');
-          if (!isRoad) continue;
-          if (feat.geometry?.type === 'LineString' && feat.geometry.coordinates?.length >= 2) {
-            lines.push(feat.geometry.coordinates);
-          } else if (feat.geometry?.type === 'MultiLineString' && Array.isArray(feat.geometry.coordinates)) {
-            for (const subLine of feat.geometry.coordinates) {
-              if (Array.isArray(subLine) && subLine.length >= 2) {
-                lines.push(subLine);
+    if (map && typeof map.project === 'function') {
+      if (typeof map.querySourceFeatures === 'function') {
+        try {
+          const sourceRoadFeats = map.querySourceFeatures('composite', { sourceLayer: 'road' });
+          for (const feat of sourceRoadFeats) {
+            if (feat.geometry?.type === 'LineString') {
+              pushLineIfNear(feat.geometry.coordinates);
+            } else if (feat.geometry?.type === 'MultiLineString' && Array.isArray(feat.geometry.coordinates)) {
+              for (const subLine of feat.geometry.coordinates) {
+                pushLineIfNear(subLine);
               }
             }
           }
+        } catch {
+          // Ignore if composite source is not loaded on current style
         }
-      } catch {
-        // Ignore if map style not yet ready
+      }
+      if (typeof map.queryRenderedFeatures === 'function') {
+        try {
+          const pt = map.project([lng, lat]);
+          const edgePt = map.project([lng + dLng, lat]);
+          const pxRadius = Math.max(160, Math.min(900, Math.ceil(Math.abs(edgePt.x - pt.x)) + 40));
+          const bbox = [
+            [pt.x - pxRadius, pt.y - pxRadius],
+            [pt.x + pxRadius, pt.y + pxRadius],
+          ];
+          const rendered = map.queryRenderedFeatures(bbox);
+          for (const feat of rendered) {
+            const layerId = (feat.layer?.id || '').toLowerCase();
+            const sourceLayer = (feat.sourceLayer || '').toLowerCase();
+            const isRoad =
+              sourceLayer.includes('road') ||
+              layerId.includes('road') ||
+              layerId.includes('street') ||
+              layerId.includes('highway') ||
+              layerId.includes('bridge') ||
+              layerId.includes('tunnel');
+            if (!isRoad) continue;
+            if (feat.geometry?.type === 'LineString' && feat.geometry.coordinates?.length >= 2) {
+              pushLineIfNear(feat.geometry.coordinates);
+            } else if (feat.geometry?.type === 'MultiLineString' && Array.isArray(feat.geometry.coordinates)) {
+              for (const subLine of feat.geometry.coordinates) {
+                pushLineIfNear(subLine);
+              }
+            }
+          }
+        } catch {
+          // Ignore if map style not yet ready
+        }
       }
     }
     return lines;
   }, [roadNetwork, mapRef]);
 
+  const computePerimeterPreview = useCallback((anchor, reachMeters) => {
+    const nearbyRoads = getNearbyRoadLineStrings(anchor[0], anchor[1], reachMeters);
+    const result = buildRoadSnappedPerimeter(anchor, reachMeters, nearbyRoads);
+    setDrawingCorridorCoords(result.polygonRing);
+    setDrawingAffectedRoads(result.affectedRoadSegments);
+    setDrawingRadiusMeters(result.reachMeters);
+    setDrawingPerimeterFallback(result.usedFallback);
+    return result;
+  }, [getNearbyRoadLineStrings]);
+
+  const handleApplyPerimeterPreset = useCallback((presetMeters) => {
+    if (!pendingLocation) return;
+    const anchor = [pendingLocation.longitude, pendingLocation.latitude];
+    computePerimeterPreview(anchor, presetMeters);
+
+    const map = mapRef.current?.getMap ? mapRef.current.getMap() : mapRef.current;
+    if (map && typeof map.getBounds === 'function' && typeof map.fitBounds === 'function') {
+      try {
+        const padMeters = presetMeters * 1.4;
+        const cosLat = Math.cos((anchor[1] * Math.PI) / 180);
+        const padLat = padMeters / 110540;
+        const padLng = padMeters / (111320 * (cosLat > 0.01 ? cosLat : 1));
+        const sw = [anchor[0] - padLng, anchor[1] - padLat];
+        const ne = [anchor[0] + padLng, anchor[1] + padLat];
+        const bounds = map.getBounds();
+        const fitsInView = bounds && bounds.contains(sw) && bounds.contains(ne);
+        if (!fitsInView) {
+          map.fitBounds([sw, ne], { padding: 70, duration: 450, maxZoom: 16 });
+          if (typeof map.once === 'function') {
+            map.once('idle', () => {
+              computePerimeterPreview(anchor, presetMeters);
+            });
+          }
+        }
+      } catch {
+        // Fallback: preview already updated synchronously above
+      }
+    }
+  }, [pendingLocation, computePerimeterPreview, mapRef]);
+
+  const handleConfirmPerimeterPreview = useCallback(() => {
+    if (perimeterRafRef.current) {
+      cancelAnimationFrame(perimeterRafRef.current);
+      perimeterRafRef.current = null;
+    }
+    setIsDrawingRadius(false);
+    setShowHazardForm(true);
+  }, []);
+
   const handleMapMouseMove = useCallback((e) => {
     if (pinMode === 'hazard' && pendingLocation && isDrawingRadius) {
-      if (hazardPinGeometryMode === 'road_corridor') {
+      if (hazardPinGeometryMode === 'perimeter') {
+        const distance = getHaversineDistance(
+          { lat: pendingLocation.latitude, lng: pendingLocation.longitude },
+          e.lngLat
+        );
+        const clampedReach = Math.max(50, Math.min(2000, Math.round(distance)));
+        setDrawingEnd({ longitude: e.lngLat.lng, latitude: e.lngLat.lat });
+        const anchor = [pendingLocation.longitude, pendingLocation.latitude];
+        if (perimeterRafRef.current) cancelAnimationFrame(perimeterRafRef.current);
+        perimeterRafRef.current = requestAnimationFrame(() => {
+          perimeterRafRef.current = null;
+          computePerimeterPreview(anchor, clampedReach);
+        });
+      } else if (hazardPinGeometryMode === 'road_corridor') {
         const startPt = [pendingLocation.longitude, pendingLocation.latitude];
         const cursorPt = [e.lngLat.lng, e.lngLat.lat];
         const nearbyRoads = getNearbyRoadLineStrings(e.lngLat.lng, e.lngLat.lat);
@@ -320,7 +424,7 @@ export default function MapDashboard() {
     } else if (pinMode === 'sim-placement') {
       setPlacementCoords({ longitude: e.lngLat.lng, latitude: e.lngLat.lat });
     }
-  }, [pinMode, pendingLocation, isDrawingRadius, hazardPinGeometryMode, getNearbyRoadLineStrings]);
+  }, [pinMode, pendingLocation, isDrawingRadius, hazardPinGeometryMode, getNearbyRoadLineStrings, computePerimeterPreview]);
 
   const inspectLocation = useCallback((lng, lat) => {
     const map = mapRef.current?.getMap ? mapRef.current.getMap() : mapRef.current;
@@ -735,7 +839,13 @@ export default function MapDashboard() {
         setShowShelterForm(true);
       } else if (pinMode === 'hazard') {
         if (!isDrawingRadius) {
-          if (hazardPinGeometryMode === 'road_corridor') {
+          if (hazardPinGeometryMode === 'perimeter') {
+            const anchor = [e.lngLat.lng, e.lngLat.lat];
+            setPendingLocation({ longitude: anchor[0], latitude: anchor[1] });
+            setDrawingEnd({ longitude: anchor[0], latitude: anchor[1] });
+            setIsDrawingRadius(true);
+            computePerimeterPreview(anchor, 150);
+          } else if (hazardPinGeometryMode === 'road_corridor') {
             const nearbyRoads = getNearbyRoadLineStrings(e.lngLat.lng, e.lngLat.lat);
             const snapped = snapPointToRoadLines([e.lngLat.lng, e.lngLat.lat], nearbyRoads, 350);
             const startLng = snapped ? snapped.snappedPoint[0] : e.lngLat.lng;
@@ -743,6 +853,8 @@ export default function MapDashboard() {
 
             setPendingLocation({ longitude: startLng, latitude: startLat });
             setDrawingRadiusMeters(50);
+            setDrawingAffectedRoads([]);
+            setDrawingPerimeterFallback(false);
             setDrawingEnd({ longitude: startLng, latitude: startLat });
 
             if (snapped) {
@@ -761,12 +873,18 @@ export default function MapDashboard() {
             setPendingLocation({ longitude: e.lngLat.lng, latitude: e.lngLat.lat });
             setDrawingRadiusMeters(50);
             setDrawingCorridorCoords(null);
+            setDrawingAffectedRoads([]);
+            setDrawingPerimeterFallback(false);
             setDrawingEnd({ longitude: e.lngLat.lng, latitude: e.lngLat.lat });
             setIsDrawingRadius(true);
           }
         } else {
-          // Second click: Lock in the boundary/corridor and open the hazard details modal
+          // Second click: Lock in the boundary/corridor/perimeter and open the hazard details modal
           if (corridorDebounceRef.current) clearTimeout(corridorDebounceRef.current);
+          if (perimeterRafRef.current) {
+            cancelAnimationFrame(perimeterRafRef.current);
+            perimeterRafRef.current = null;
+          }
           if (hazardPinGeometryMode === 'road_corridor' && pendingLocation) {
             const startPt = [pendingLocation.longitude, pendingLocation.latitude];
             const endPt = [e.lngLat.lng, e.lngLat.lat];
@@ -792,11 +910,17 @@ export default function MapDashboard() {
   };
   const handleCancelPin = () => { 
     if (corridorDebounceRef.current) clearTimeout(corridorDebounceRef.current);
+    if (perimeterRafRef.current) {
+      cancelAnimationFrame(perimeterRafRef.current);
+      perimeterRafRef.current = null;
+    }
     setPinMode(null); 
     setPendingLocation(null); 
     setIsDrawingRadius(false);
     setDrawingRadiusMeters(50);
     setDrawingCorridorCoords(null);
+    setDrawingAffectedRoads([]);
+    setDrawingPerimeterFallback(false);
     setDrawingEnd(null);
     setShowShelterForm(false); 
     setShowHazardForm(false); 
@@ -823,7 +947,13 @@ export default function MapDashboard() {
           estimated_duration_hours,
           is_fixed_flood_spot,
           is_active: true,
-          note: `Approved from Live Map with ${geometry_type === 'road_corridor' ? 'road corridor' : `${radius_meters}m radius circle`}.`,
+          note: `Approved from Live Map with ${
+            geometry_type === 'perimeter'
+              ? `${radius_meters}m road-snapped area perimeter`
+              : geometry_type === 'road_corridor'
+              ? 'road corridor'
+              : `${radius_meters}m radius circle`
+          }.`,
         }
       });
     } else {
@@ -897,6 +1027,7 @@ export default function MapDashboard() {
           initialRadius={drawingRadiusMeters}
           initialGeometryType={hazardPinGeometryMode}
           initialCorridorCoords={drawingCorridorCoords}
+          affectedRoadCount={drawingAffectedRoads.length}
           initialName={incidentName || ''}
           initialHazardType={incidentHazardType || 'flood'}
           initialSeverityLevel={incidentSeverity || 'medium'}
@@ -1048,6 +1179,23 @@ export default function MapDashboard() {
                         </button>
                         <button
                           type="button"
+                          onClick={() => {
+                            const lng = parseFloat(focusLng);
+                            const lat = parseFloat(focusLat);
+                            setHazardPinGeometryMode('perimeter');
+                            setPinMode('hazard');
+                            setPendingLocation({ longitude: lng, latitude: lat });
+                            setDrawingEnd({ longitude: lng, latitude: lat });
+                            setIsDrawingRadius(true);
+                            computePerimeterPreview([lng, lat], 150);
+                          }}
+                          className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition flex items-center gap-1 shadow-xs cursor-pointer"
+                          title="Auto-snap a road-aligned area perimeter around this incident"
+                        >
+                          ⬠ Auto-Perimeter
+                        </button>
+                        <button
+                          type="button"
                           disabled={approvingIncident}
                           onClick={() => handleApproveIncidentOnMap(false)}
                           className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold transition flex items-center gap-1 shadow-xs cursor-pointer disabled:opacity-50"
@@ -1078,7 +1226,7 @@ export default function MapDashboard() {
                   <span>📍 <strong className="font-black tracking-wide uppercase">Pinning Shelter:</strong> Click anywhere on the map to place a new evacuation shelter.</span>
                 ) : pinMode === 'hazard' ? (
                   <div className="flex flex-wrap items-center gap-3">
-                    {/* 2-Mode Hazard Pinning Switcher */}
+                    {/* 3-Mode Hazard Pinning Switcher */}
                     <div className="flex items-center bg-black/30 p-0.5 rounded-xl border border-white/20 shrink-0">
                       <button
                         type="button"
@@ -1087,6 +1235,8 @@ export default function MapDashboard() {
                           setIsDrawingRadius(false);
                           setPendingLocation(null);
                           setDrawingCorridorCoords(null);
+                          setDrawingAffectedRoads([]);
+                          setDrawingPerimeterFallback(false);
                         }}
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider transition flex items-center gap-1 cursor-pointer ${
                           hazardPinGeometryMode === 'circle'
@@ -1104,6 +1254,8 @@ export default function MapDashboard() {
                           setIsDrawingRadius(false);
                           setPendingLocation(null);
                           setDrawingCorridorCoords(null);
+                          setDrawingAffectedRoads([]);
+                          setDrawingPerimeterFallback(false);
                         }}
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider transition flex items-center gap-1 cursor-pointer ${
                           hazardPinGeometryMode === 'road_corridor'
@@ -1114,10 +1266,62 @@ export default function MapDashboard() {
                         <span>🛣️</span>
                         <span>Road Path</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHazardPinGeometryMode('perimeter');
+                          setIsDrawingRadius(false);
+                          setPendingLocation(null);
+                          setDrawingCorridorCoords(null);
+                          setDrawingAffectedRoads([]);
+                          setDrawingPerimeterFallback(false);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider transition flex items-center gap-1 cursor-pointer ${
+                          hazardPinGeometryMode === 'perimeter'
+                            ? 'bg-rose-500 text-white shadow-md'
+                            : 'text-white/75 hover:text-white'
+                        }`}
+                      >
+                        <span>⬠</span>
+                        <span>Area Perimeter</span>
+                      </button>
                     </div>
 
                     {isDrawingRadius ? (
-                      hazardPinGeometryMode === 'road_corridor' ? (
+                      hazardPinGeometryMode === 'perimeter' ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>
+                            ⬠ <strong className="font-black tracking-wide uppercase">Expand Perimeter:</strong> Move outward from anchor (<strong className="text-yellow-300 font-bold">{drawingRadiusMeters}m • {drawingAffectedRoads.length} roads</strong>), or pick a preset, then click to lock.
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {[
+                              { label: '150m Block', val: 150 },
+                              { label: '300m Vicinity', val: 300 },
+                              { label: '500m Wide', val: 500 },
+                            ].map((p) => (
+                              <button
+                                key={p.val}
+                                type="button"
+                                onClick={() => handleApplyPerimeterPreset(p.val)}
+                                className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wide border transition cursor-pointer ${
+                                  Math.abs(drawingRadiusMeters - p.val) <= 10
+                                    ? 'bg-amber-400 text-slate-950 border-amber-300'
+                                    : 'bg-white/15 hover:bg-white/25 text-white border-white/20'
+                                }`}
+                              >
+                                {p.label}
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={handleConfirmPerimeterPreview}
+                              className="px-2.5 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[10px] font-black uppercase tracking-wide shadow-xs transition cursor-pointer"
+                            >
+                              ✓ Confirm
+                            </button>
+                          </div>
+                        </div>
+                      ) : hazardPinGeometryMode === 'road_corridor' ? (
                         <span>
                           🛣️ <strong className="font-black tracking-wide uppercase">Trace Highway / Road Corridor:</strong> Move cursor along the road (Current: <strong className="text-yellow-300 font-bold">{drawingRadiusMeters}m on road</strong>), then click again to lock road segment.
                         </span>
@@ -1126,6 +1330,10 @@ export default function MapDashboard() {
                           ⭕ <strong className="font-black tracking-wide uppercase">Define Circle Radius:</strong> Move mouse outward to stretch the circle (Current: <strong className="text-yellow-300 font-bold">{drawingRadiusMeters}m radius</strong>), then click again to lock boundary.
                         </span>
                       )
+                    ) : hazardPinGeometryMode === 'perimeter' ? (
+                      <span>
+                        ⬠ <strong className="font-black tracking-wide uppercase">Area Perimeter Mode:</strong> Click on the map to anchor the hazard center, then move outward to expand the road-snapped perimeter.
+                      </span>
                     ) : hazardPinGeometryMode === 'road_corridor' ? (
                       <span>
                         🛣️ <strong className="font-black tracking-wide uppercase">Road Corridor Mode:</strong> Click on any road or highway to snap the start of the blocked road path.
@@ -1302,6 +1510,8 @@ export default function MapDashboard() {
           drawingRadiusMeters={drawingRadiusMeters}
           hazardPinGeometryMode={hazardPinGeometryMode}
           drawingCorridorCoords={drawingCorridorCoords}
+          drawingAffectedRoads={drawingAffectedRoads}
+          drawingPerimeterFallback={drawingPerimeterFallback}
           handleMapMouseMove={handleMapMouseMove}
           drawingEnd={drawingEnd}
           showRoadNetwork={showRoadNetwork}
