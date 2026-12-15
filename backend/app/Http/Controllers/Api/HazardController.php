@@ -99,6 +99,49 @@ class HazardController extends Controller
         ];
     }
 
+    public static function normalizeGeometryCoordinates(?string $geometryType, ?array $coords): ?array
+    {
+        if ($geometryType !== 'perimeter') {
+            return $coords;
+        }
+
+        if (! is_array($coords)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'corridor_coordinates' => ['Area perimeter hazards require at least 3 valid [lng, lat] coordinates.'],
+            ]);
+        }
+
+        $normalized = [];
+        foreach ($coords as $pt) {
+            if (is_array($pt) && count($pt) >= 2 && is_numeric($pt[0]) && is_numeric($pt[1])) {
+                $normalized[] = [(float) $pt[0], (float) $pt[1]];
+            }
+        }
+
+        // Count distinct vertices ignoring a potential closing vertex
+        $distinctCount = count($normalized);
+        if (
+            $distinctCount >= 2 &&
+            $normalized[0][0] === $normalized[$distinctCount - 1][0] &&
+            $normalized[0][1] === $normalized[$distinctCount - 1][1]
+        ) {
+            $distinctCount--;
+        }
+
+        if ($distinctCount < 3) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'corridor_coordinates' => ['Area perimeter hazards require at least 3 distinct [lng, lat] vertices.'],
+            ]);
+        }
+
+        $last = $normalized[count($normalized) - 1];
+        if ($normalized[0][0] !== $last[0] || $normalized[0][1] !== $last[1]) {
+            $normalized[] = $normalized[0];
+        }
+
+        return $normalized;
+    }
+
     public function reportHazard(Request $request)
     {
         $validated = $request->validate([
@@ -106,9 +149,9 @@ class HazardController extends Controller
             'latitude' => 'required|numeric|between:-90,90',
             'longitude' => 'required|numeric|between:-180,180',
             'radius_meters' => 'numeric|min:1|max:5000',
-            'geometry_type' => 'nullable|in:circle,road_corridor',
+            'geometry_type' => 'nullable|in:circle,road_corridor,perimeter',
             'corridor_coordinates' => 'nullable|array',
-            'hazard_type' => 'required|in:flood,earthquake,maintenance,debris,landslide,building_fire,fire,siege,chemical,chemical_spill',
+            'hazard_type' => 'required|in:flood,earthquake,maintenance,debris,landslide,building_fire,fire,siege,chemical,chemical_spill,road_block',
             'severity_level' => 'required|in:low,medium,high,critical',
             'description' => 'nullable|string|max:500',
             'photo_path' => 'nullable|string',
@@ -116,6 +159,11 @@ class HazardController extends Controller
             'is_fixed_flood_spot' => 'nullable|boolean',
         ]);
 
+        $geometryType = $validated['geometry_type'] ?? 'circle';
+        $corridorCoordinates = self::normalizeGeometryCoordinates(
+            $geometryType,
+            $validated['corridor_coordinates'] ?? null
+        );
         $isFixed = (bool) ($validated['is_fixed_flood_spot'] ?? false);
 
         $hazard = Hazard::create([
@@ -123,8 +171,8 @@ class HazardController extends Controller
             'latitude' => $validated['latitude'],
             'longitude' => $validated['longitude'],
             'radius_meters' => $validated['radius_meters'] ?? 50,
-            'geometry_type' => $validated['geometry_type'] ?? 'circle',
-            'corridor_coordinates' => $validated['corridor_coordinates'] ?? null,
+            'geometry_type' => $geometryType,
+            'corridor_coordinates' => $corridorCoordinates,
             'hazard_type' => $validated['hazard_type'],
             'severity_level' => $validated['severity_level'],
             'estimated_duration_hours' => $validated['estimated_duration_hours'] ?? null,

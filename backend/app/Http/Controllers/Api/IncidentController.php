@@ -57,7 +57,7 @@ class IncidentController extends Controller
             'headcount' => 'nullable|integer|min:1|max:50',
             'modifiers' => 'nullable|array',
             'radius_meters' => 'nullable|numeric|min:1|max:5000',
-            'geometry_type' => 'nullable|in:circle,road_corridor',
+            'geometry_type' => 'nullable|in:circle,road_corridor,perimeter',
             'corridor_coordinates' => 'nullable|array',
             'photo' => 'nullable|file|mimes:jpg,jpeg,png,webp,heic|max:15360', // 15MB max for modern smartphone cameras
             'photos' => 'nullable|array|max:4',                         // Up to 4 photos for credibility
@@ -94,7 +94,10 @@ class IncidentController extends Controller
 
         $geometryType = $validated['geometry_type'] ?? 'circle';
         $radiusMeters = (int) ($validated['radius_meters'] ?? 75);
-        $corridorCoordinates = $validated['corridor_coordinates'] ?? null;
+        $corridorCoordinates = HazardController::normalizeGeometryCoordinates(
+            $geometryType,
+            $validated['corridor_coordinates'] ?? null
+        );
         $isSos = $this->isSosIncident($incidentName, $validated['modifiers'] ?? null, $hazardType);
 
         // Auto-compile non-SOS reports of the same hazard type within 250m and 60 minutes (transactional with row locks)
@@ -831,7 +834,7 @@ class IncidentController extends Controller
             'is_fixed_flood_spot' => 'nullable|boolean',
             'is_active' => 'nullable|boolean',
             'radius_meters' => 'nullable|numeric|min:1|max:5000',
-            'geometry_type' => 'nullable|in:circle,road_corridor',
+            'geometry_type' => 'nullable|in:circle,road_corridor,perimeter',
             'corridor_coordinates' => 'nullable|array',
             'hazard_type' => 'nullable|string|max:50',
             'severity_level' => 'nullable|string|in:low,medium,high,critical',
@@ -858,14 +861,23 @@ class IncidentController extends Controller
             ->orWhere('id', $incident->hazard_id)
             ->first();
 
+        $effectiveGeometryType = $validated['geometry_type'] ?? ($hazard?->geometry_type ?? 'circle');
+        $rawCorridorCoords = array_key_exists('corridor_coordinates', $validated)
+            ? $validated['corridor_coordinates']
+            : ($hazard?->corridor_coordinates ?? null);
+        $normalizedCorridorCoords = HazardController::normalizeGeometryCoordinates(
+            $effectiveGeometryType,
+            $rawCorridorCoords
+        );
+
         if ($hazard) {
             $hazard->update([
                 'name' => $validated['name'] ?? $hazard->name,
                 'hazard_type' => $validated['hazard_type'] ?? $hazard->hazard_type,
                 'severity_level' => $validated['severity_level'] ?? $hazard->severity_level,
                 'radius_meters' => $validated['radius_meters'] ?? $hazard->radius_meters,
-                'geometry_type' => $validated['geometry_type'] ?? $hazard->geometry_type,
-                'corridor_coordinates' => $validated['corridor_coordinates'] ?? $hazard->corridor_coordinates,
+                'geometry_type' => $effectiveGeometryType,
+                'corridor_coordinates' => $normalizedCorridorCoords,
                 'is_fixed_flood_spot' => $isFixed,
                 'is_active' => $isActive,
                 'validation_status' => 'cdrrmo_validated',
@@ -880,8 +892,8 @@ class IncidentController extends Controller
                 'latitude' => $incident->latitude,
                 'longitude' => $incident->longitude,
                 'radius_meters' => $validated['radius_meters'] ?? 75,
-                'geometry_type' => $validated['geometry_type'] ?? 'circle',
-                'corridor_coordinates' => $validated['corridor_coordinates'] ?? null,
+                'geometry_type' => $effectiveGeometryType,
+                'corridor_coordinates' => $normalizedCorridorCoords,
                 'hazard_type' => $validated['hazard_type'] ?? $incident->hazard_type,
                 'severity_level' => $validated['severity_level'] ?? $incident->severity_level,
                 'reported_by' => $incident->reported_by,
