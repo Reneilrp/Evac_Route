@@ -127,5 +127,6 @@ __pycache__/
 *.apk
 public/downloads/
 
-# Agent Planning Artifacts
+# Agent Planning & Generated Verification Reports
 docs/superpowers/
+defense-verification/reports/*.log
