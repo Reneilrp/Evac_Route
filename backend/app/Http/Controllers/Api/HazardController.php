@@ -424,6 +424,72 @@ class HazardController extends Controller
         ]);
     }
 
+    public function updateHazard(Request $request, $id)
+    {
+        $hazard = Hazard::findOrFail($id);
+
+        $validated = $request->validate([
+            'name' => 'nullable|string|max:255',
+            'radius_meters' => 'nullable|numeric|min:1|max:5000',
+            'geometry_type' => 'nullable|in:circle,road_corridor,perimeter',
+            'corridor_coordinates' => 'nullable|array',
+            'hazard_type' => 'nullable|in:flood,earthquake,maintenance,debris,landslide,building_fire,fire,siege,chemical,chemical_spill,road_block',
+            'severity_level' => 'nullable|in:low,medium,high,critical',
+            'estimated_duration_hours' => 'nullable|integer|min:1',
+            'is_fixed_flood_spot' => 'nullable|boolean',
+        ]);
+
+        $effectiveGeometryType = $validated['geometry_type'] ?? ($hazard->geometry_type ?? 'circle');
+        $rawCoords = array_key_exists('corridor_coordinates', $validated)
+            ? $validated['corridor_coordinates']
+            : $hazard->corridor_coordinates;
+        $normalizedCoords = self::normalizeGeometryCoordinates($effectiveGeometryType, $rawCoords);
+
+        \Illuminate\Support\Facades\DB::transaction(function () use (
+            $hazard,
+            $validated,
+            $effectiveGeometryType,
+            $normalizedCoords
+        ) {
+            $hazard->update([
+                'name' => $validated['name'] ?? $hazard->name,
+                'radius_meters' => $validated['radius_meters'] ?? $hazard->radius_meters,
+                'geometry_type' => $effectiveGeometryType,
+                'corridor_coordinates' => $normalizedCoords,
+                'hazard_type' => $validated['hazard_type'] ?? $hazard->hazard_type,
+                'severity_level' => $validated['severity_level'] ?? $hazard->severity_level,
+                'estimated_duration_hours' => array_key_exists('estimated_duration_hours', $validated)
+                    ? $validated['estimated_duration_hours']
+                    : $hazard->estimated_duration_hours,
+                'is_fixed_flood_spot' => array_key_exists('is_fixed_flood_spot', $validated)
+                    ? (bool) $validated['is_fixed_flood_spot']
+                    : $hazard->is_fixed_flood_spot,
+            ]);
+
+            if ($hazard->pending_incident_id) {
+                \App\Models\PendingIncident::where('id', $hazard->pending_incident_id)->update([
+                    'geometry_type' => $effectiveGeometryType,
+                    'radius_meters' => (int) ($hazard->radius_meters ?? 75),
+                    'corridor_coordinates' => $normalizedCoords,
+                ]);
+            }
+        });
+
+        $hazard->refresh();
+
+        try {
+            broadcast(new HazardCreated($hazard));
+        } catch (\Throwable $e) {
+            \Log::warning('WebSocket broadcast warning: '.$e->getMessage());
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Hazard zone updated successfully.',
+            'data' => $hazard,
+        ]);
+    }
+
     public function resolveHazard($id)
     {
         $hazard = Hazard::findOrFail($id);

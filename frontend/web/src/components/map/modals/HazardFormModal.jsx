@@ -12,6 +12,7 @@ export default function HazardFormModal({
   initialSeverityLevel = 'medium',
   initialIsFixed = false,
   incidentId = null,
+  expandingHazardId = null,
   onConfirm,
   onCancel,
   isLoading,
@@ -52,40 +53,46 @@ export default function HazardFormModal({
   const isSeverityLocked = false;
 
   const severityOptions = useMemo(() => {
+    let baseOptions;
     if (hazardType === 'building_fire' || hazardType === 'fire') {
-      return [
+      baseOptions = [
         { value: 'low', label: '1st Alarm (Initial Engine / Single Room)', desc: 'Fire confined to room or point of origin.' },
         { value: 'medium', label: '2nd Alarm (Multiple Engines / Spreading)', desc: 'Fire spreading across structure, heavy smoke.' },
         { value: 'high', label: '3rd Alarm / General (Major Conflagration)', desc: 'Multiple structures engulfed, citywide backup requested.' },
       ];
-    }
-    if (hazardType === 'landslide') {
-      return [
+    } else if (hazardType === 'landslide') {
+      baseOptions = [
         { value: 'low', label: 'Low (Minor Shoulder Rockfall / Erosion)', desc: 'Soil slumping on roadside ditch; roadway remains passable.' },
         { value: 'medium', label: 'Medium (Partial Lane Mudflow)', desc: 'Mud and boulders blocking single lane; clearance crew needed.' },
         { value: 'high', label: 'High (Complete Slope Collapse / Buried)', desc: 'Entire road buried, evacuation corridor severed.' },
       ];
-    }
-    if (hazardType === 'flood') {
-      return [
+    } else if (hazardType === 'flood') {
+      baseOptions = [
         { value: 'low', label: 'Low (Ankle-deep 10-25cm)', desc: 'Passable to all vehicles; gutters overflowing.' },
         { value: 'medium', label: 'Medium (Knee-deep 25-60cm)', desc: 'Passable only to 4x4 trucks; ground floors threatened.' },
         { value: 'high', label: 'High (Chest-deep >1m / Impassable)', desc: 'Completely impassable; rescue boats and air extraction needed.' },
       ];
-    }
-    if (hazardType === 'road_block') {
-      return [
+    } else if (hazardType === 'road_block') {
+      baseOptions = [
         { value: 'low', label: 'Low (Minor Debris / Single Lane Passable)', desc: 'Fallen branches or scattered debris; vehicles can bypass with caution.' },
         { value: 'medium', label: 'Medium (Heavy Obstruction / 4x4 Only)', desc: 'Downed pole or heavy rubble; light vehicles blocked.' },
         { value: 'high', label: 'High (Total Road Block / Impassable)', desc: 'Entire roadway impassable to all traffic; emergency crews needed.' },
       ];
+    } else {
+      baseOptions = [
+        { value: 'low', label: 'Low Severity', desc: 'Minor hazard, manageable locally.' },
+        { value: 'medium', label: 'Medium Severity', desc: 'Significant hazard affecting travel.' },
+        { value: 'high', label: 'High Severity', desc: 'Severe emergency threatening life safety.' },
+      ];
     }
-    return [
-      { value: 'low', label: 'Low Severity', desc: 'Minor hazard, manageable locally.' },
-      { value: 'medium', label: 'Medium Severity', desc: 'Significant hazard affecting travel.' },
-      { value: 'high', label: 'High Severity', desc: 'Severe emergency threatening life safety.' },
-    ];
-  }, [hazardType]);
+    if (severityLevel === 'critical' || initialSeverityLevel === 'critical') {
+      return [
+        ...baseOptions,
+        { value: 'critical', label: 'Critical (Maximum Emergency)', desc: 'Extreme life-safety emergency; completely impassable.' },
+      ];
+    }
+    return baseOptions;
+  }, [hazardType, severityLevel, initialSeverityLevel]);
 
   const activeSeverityDesc = severityOptions.find(o => o.value === severityLevel)?.desc;
 
@@ -94,7 +101,12 @@ export default function HazardFormModal({
       <div className="bg-white dark:bg-slate-900 border dark:border-slate-800 rounded-xl shadow-2xl w-full max-w-md p-6 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
         <div className="flex justify-between items-center mb-4">
           <h3 className="font-bold text-gray-800 dark:text-slate-100 text-lg flex items-center gap-2">
-            <AlertTriangle size={20} className="text-red-500" /> {incidentId ? 'Approve & Flag Hazard Zone' : 'Flag Hazard Zone'}
+            <AlertTriangle size={20} className="text-red-500" />{' '}
+            {expandingHazardId
+              ? 'Expand Hazard to Area Perimeter'
+              : incidentId
+              ? 'Approve & Flag Hazard Zone'
+              : 'Flag Hazard Zone'}
           </h3>
           <button onClick={onCancel} className="text-gray-400 hover:text-gray-600 dark:text-slate-400 dark:hover:text-slate-200 transition"><X size={22} /></button>
         </div>
@@ -126,6 +138,12 @@ export default function HazardFormModal({
                 <option value="landslide">Landslide</option>
                 <option value="building_fire">Building Fire</option>
                 <option value="road_block">Road Block / Obstruction</option>
+                {initialHazardType &&
+                  !['flood', 'landslide', 'building_fire', 'road_block'].includes(initialHazardType) && (
+                    <option value={initialHazardType}>
+                      {initialHazardType.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
+                    </option>
+                  )}
               </select>
             </div>
             <div>
@@ -235,7 +253,13 @@ export default function HazardFormModal({
               disabled={isLoading}
               className="flex-1 bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-lg font-bold text-sm transition disabled:opacity-60 cursor-pointer"
             >
-              {isLoading ? 'Saving...' : incidentId ? '✓ Approve & Flag Hazard' : 'Flag Hazard'}
+              {isLoading
+                ? 'Saving...'
+                : expandingHazardId
+                ? '✓ Upgrade to Area Perimeter'
+                : incidentId
+                ? '✓ Approve & Flag Hazard'
+                : 'Flag Hazard'}
             </button>
           </div>
         </form>

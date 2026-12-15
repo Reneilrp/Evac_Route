@@ -167,6 +167,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () use ($otpSendTh
 
         // 3. Hazard Management, Proactive Zones & Disaster Simulation
         Route::post('/hazards', [HazardController::class, 'reportHazard']);
+        Route::put('/hazards/{id}', [HazardController::class, 'updateHazard']);
         Route::post('/hazards/declare-zone', [HazardController::class, 'declareZone']);
         Route::post('/hazards/presets/{key}/toggle', [HazardController::class, 'togglePreset']);
         Route::put('/hazards/{id}/resolve', [HazardController::class, 'resolveHazard']);

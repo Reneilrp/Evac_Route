@@ -2,7 +2,20 @@ import React from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { VisualTimeline } from '../HazardTimeline';
 
-export default function HazardDetailModal({ hazard, onResolve, onCancel, isLoading, readOnly = false }) {
+export default function HazardDetailModal({
+  hazard,
+  onResolve,
+  onExpandToPerimeter = null,
+  onCancel,
+  isLoading,
+  readOnly = false,
+}) {
+  const canExpandToPerimeter =
+    !readOnly &&
+    Boolean(hazard?.is_active) &&
+    hazard?.geometry_type !== 'perimeter' &&
+    typeof onExpandToPerimeter === 'function';
+
   return (
     <div className="fixed inset-0 bg-gray-900/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4" onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
       <div className="bg-white dark:bg-slate-900 border dark:border-slate-800 rounded-xl shadow-2xl w-full max-w-md p-6 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
@@ -54,6 +67,21 @@ export default function HazardDetailModal({ hazard, onResolve, onCancel, isLoadi
               <p className="text-gray-800 dark:text-slate-200 font-medium mt-0.5">{hazard.radius_meters} meters</p>
             </div>
           </div>
+          {canExpandToPerimeter && (
+            <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70">
+              <p className="text-xs text-amber-900 dark:text-amber-200 font-medium mb-2">
+                Hazard spreading to neighboring streets? Upgrade this exact hazard in place without creating duplicates.
+              </p>
+              <button
+                type="button"
+                onClick={onExpandToPerimeter}
+                disabled={isLoading}
+                className="w-full min-h-[44px] bg-amber-500 hover:bg-amber-400 text-slate-950 py-2.5 px-3 rounded-lg font-black text-sm transition disabled:opacity-60 cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-600 focus:ring-offset-1"
+              >
+                ⬠ Expand to Area Perimeter
+              </button>
+            </div>
+          )}
           <div className="flex gap-3 pt-2">
             {readOnly ? (
               <button

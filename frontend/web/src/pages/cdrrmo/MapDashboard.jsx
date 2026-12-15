@@ -85,6 +85,7 @@ export default function MapDashboard() {
   const [showHazardForm, setShowHazardForm] = useState(false);
   const [selectedShelter, setSelectedShelter] = useState(null);
   const [selectedHazard, setSelectedHazard] = useState(null);
+  const [expandingHazard, setExpandingHazard] = useState(null);
 
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [showWeather, setShowWeather] = useState(false);
@@ -833,6 +834,18 @@ export default function MapDashboard() {
       showError(err.response?.data?.message || 'Failed to resolve hazard.');
     }
   });
+  const updateHazardMutation = useMutation({
+    mutationFn: ({ id, data }) => api.put(`/hazards/${id}`, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['map-dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['incidents'] });
+      handleCancelPin();
+      showSuccess('✓ Hazard upgraded to road-snapped Area Perimeter!');
+    },
+    onError: (err) => {
+      showError(err.response?.data?.message || 'Failed to expand hazard to Area Perimeter.');
+    }
+  });
 
   const handleMapClick = (e) => {
     if (isCSWDO) return; // View-only mode for CSWDO: no pinning or drawing
@@ -934,6 +947,7 @@ export default function MapDashboard() {
     setDrawingAffectedRoads([]);
     setDrawingPerimeterFallback(false);
     setIsPerimeterPresetLocked(false);
+    setExpandingHazard(null);
     setDrawingEnd(null);
     setShowShelterForm(false); 
     setShowHazardForm(false); 
@@ -947,7 +961,21 @@ export default function MapDashboard() {
   };
   const handleConfirmShelter = ({ name, max_capacity }) => addShelterMutation.mutate({ name, latitude: pendingLocation.latitude, longitude: pendingLocation.longitude, max_capacity });
   const handleConfirmHazard = ({ name, radius_meters, geometry_type, corridor_coordinates, hazard_type, severity_level, estimated_duration_hours, is_fixed_flood_spot }) => {
-    if (incidentId) {
+    if (expandingHazard) {
+      updateHazardMutation.mutate({
+        id: expandingHazard.id,
+        data: {
+          name,
+          radius_meters,
+          geometry_type: 'perimeter',
+          corridor_coordinates,
+          hazard_type,
+          severity_level,
+          estimated_duration_hours,
+          is_fixed_flood_spot,
+        },
+      });
+    } else if (incidentId) {
       approveIncidentMutation.mutate({
         incidentId,
         data: {
@@ -982,6 +1010,48 @@ export default function MapDashboard() {
     }
   };
   const handleResolveHazard = () => resolveHazardMutation.mutate(selectedHazard.id);
+
+  const handleStartExpandToPerimeter = (hazard) => {
+    if (!hazard) return;
+    const lng = parseFloat(hazard.longitude);
+    const lat = parseFloat(hazard.latitude);
+    if (Number.isNaN(lng) || Number.isNaN(lat)) return;
+
+    const initialReach = Math.max(150, Math.min(2000, Math.round(parseFloat(hazard.radius_meters) || 150)));
+    setSelectedHazard(null);
+    setExpandingHazard(hazard);
+    setHazardPinGeometryMode('perimeter');
+    setPinMode('hazard');
+    setPendingLocation({ longitude: lng, latitude: lat });
+    setDrawingEnd({ longitude: lng, latitude: lat });
+    setIsPerimeterPresetLocked(true);
+    setIsDrawingRadius(true);
+
+    const anchor = [lng, lat];
+    computePerimeterPreview(anchor, initialReach);
+
+    const map = mapRef.current?.getMap ? mapRef.current.getMap() : mapRef.current;
+    if (map && typeof map.getBounds === 'function' && typeof map.fitBounds === 'function') {
+      try {
+        const padMeters = initialReach * 1.5;
+        const cosLat = Math.cos((lat * Math.PI) / 180);
+        const padLat = padMeters / 110540;
+        const padLng = padMeters / (111320 * (cosLat > 0.01 ? cosLat : 1));
+        const sw = [lng - padLng, lat - padLat];
+        const ne = [lng + padLng, lat + padLat];
+        const bounds = map.getBounds();
+        const fitsInView = bounds && bounds.contains(sw) && bounds.contains(ne);
+        if (!fitsInView) {
+          map.fitBounds([sw, ne], { padding: 70, duration: 450, maxZoom: 16 });
+          if (typeof map.once === 'function') {
+            map.once('idle', () => computePerimeterPreview(anchor, initialReach));
+          }
+        }
+      } catch {
+        // Preview already computed synchronously above
+      }
+    }
+  };
 
   const handleApproveIncidentOnMap = async (asFixedSpot = false) => {
     if (!incidentId) return;
@@ -1041,14 +1111,15 @@ export default function MapDashboard() {
           initialGeometryType={hazardPinGeometryMode}
           initialCorridorCoords={drawingCorridorCoords}
           affectedRoadCount={drawingAffectedRoads.length}
-          initialName={incidentName || ''}
-          initialHazardType={incidentHazardType || 'flood'}
-          initialSeverityLevel={incidentSeverity || 'medium'}
-          initialIsFixed={isRecurringDrainage}
-          incidentId={incidentId}
+          initialName={expandingHazard?.name || incidentName || ''}
+          initialHazardType={expandingHazard?.hazard_type || incidentHazardType || 'flood'}
+          initialSeverityLevel={expandingHazard?.severity_level || incidentSeverity || 'medium'}
+          initialIsFixed={expandingHazard ? Boolean(expandingHazard.is_fixed_flood_spot) : isRecurringDrainage}
+          incidentId={expandingHazard ? null : incidentId}
+          expandingHazardId={expandingHazard?.id || null}
           onConfirm={handleConfirmHazard} 
           onCancel={handleCancelPin} 
-          isLoading={addHazardMutation.isPending || approveIncidentMutation.isPending} 
+          isLoading={addHazardMutation.isPending || approveIncidentMutation.isPending || updateHazardMutation.isPending} 
         />
       )}
       {selectedShelter && (
@@ -1076,6 +1147,7 @@ export default function MapDashboard() {
           hazard={selectedHazard}
           readOnly={isCSWDO}
           onResolve={handleResolveHazard}
+          onExpandToPerimeter={() => handleStartExpandToPerimeter(selectedHazard)}
           onCancel={() => setSelectedHazard(null)}
           isLoading={resolveHazardMutation.isPending}
         />
@@ -1240,66 +1312,73 @@ export default function MapDashboard() {
                   <span>📍 <strong className="font-black tracking-wide uppercase">Pinning Shelter:</strong> Click anywhere on the map to place a new evacuation shelter.</span>
                 ) : pinMode === 'hazard' ? (
                   <div className="flex flex-wrap items-center gap-3">
-                    {/* 3-Mode Hazard Pinning Switcher */}
-                    <div className="flex items-center bg-black/30 p-0.5 rounded-xl border border-white/20 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setHazardPinGeometryMode('circle');
-                          setIsDrawingRadius(false);
-                          setPendingLocation(null);
-                          setDrawingCorridorCoords(null);
-                          setDrawingAffectedRoads([]);
-                          setDrawingPerimeterFallback(false);
-                        }}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider transition flex items-center gap-1 cursor-pointer ${
-                          hazardPinGeometryMode === 'circle'
-                            ? 'bg-rose-600 text-white shadow-md'
-                            : 'text-white/75 hover:text-white'
-                        }`}
-                      >
-                        <span>⭕</span>
-                        <span>Circle Radius</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setHazardPinGeometryMode('road_corridor');
-                          setIsDrawingRadius(false);
-                          setPendingLocation(null);
-                          setDrawingCorridorCoords(null);
-                          setDrawingAffectedRoads([]);
-                          setDrawingPerimeterFallback(false);
-                        }}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider transition flex items-center gap-1 cursor-pointer ${
-                          hazardPinGeometryMode === 'road_corridor'
-                            ? 'bg-amber-500 text-slate-950 shadow-md'
-                            : 'text-white/75 hover:text-white'
-                        }`}
-                      >
-                        <span>🛣️</span>
-                        <span>Road Path</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setHazardPinGeometryMode('perimeter');
-                          setIsDrawingRadius(false);
-                          setPendingLocation(null);
-                          setDrawingCorridorCoords(null);
-                          setDrawingAffectedRoads([]);
-                          setDrawingPerimeterFallback(false);
-                        }}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider transition flex items-center gap-1 cursor-pointer ${
-                          hazardPinGeometryMode === 'perimeter'
-                            ? 'bg-rose-500 text-white shadow-md'
-                            : 'text-white/75 hover:text-white'
-                        }`}
-                      >
+                    {expandingHazard ? (
+                      <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-500 text-slate-950 text-[11px] font-black uppercase tracking-wider shrink-0 shadow-md">
                         <span>⬠</span>
-                        <span>Area Perimeter</span>
-                      </button>
-                    </div>
+                        <span>Expanding: {expandingHazard.name}</span>
+                      </div>
+                    ) : (
+                      /* 3-Mode Hazard Pinning Switcher */
+                      <div className="flex items-center bg-black/30 p-0.5 rounded-xl border border-white/20 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHazardPinGeometryMode('circle');
+                            setIsDrawingRadius(false);
+                            setPendingLocation(null);
+                            setDrawingCorridorCoords(null);
+                            setDrawingAffectedRoads([]);
+                            setDrawingPerimeterFallback(false);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider transition flex items-center gap-1 cursor-pointer ${
+                            hazardPinGeometryMode === 'circle'
+                              ? 'bg-rose-600 text-white shadow-md'
+                              : 'text-white/75 hover:text-white'
+                          }`}
+                        >
+                          <span>⭕</span>
+                          <span>Circle Radius</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHazardPinGeometryMode('road_corridor');
+                            setIsDrawingRadius(false);
+                            setPendingLocation(null);
+                            setDrawingCorridorCoords(null);
+                            setDrawingAffectedRoads([]);
+                            setDrawingPerimeterFallback(false);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider transition flex items-center gap-1 cursor-pointer ${
+                            hazardPinGeometryMode === 'road_corridor'
+                              ? 'bg-amber-500 text-slate-950 shadow-md'
+                              : 'text-white/75 hover:text-white'
+                          }`}
+                        >
+                          <span>🛣️</span>
+                          <span>Road Path</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHazardPinGeometryMode('perimeter');
+                            setIsDrawingRadius(false);
+                            setPendingLocation(null);
+                            setDrawingCorridorCoords(null);
+                            setDrawingAffectedRoads([]);
+                            setDrawingPerimeterFallback(false);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider transition flex items-center gap-1 cursor-pointer ${
+                            hazardPinGeometryMode === 'perimeter'
+                              ? 'bg-rose-500 text-white shadow-md'
+                              : 'text-white/75 hover:text-white'
+                          }`}
+                        >
+                          <span>⬠</span>
+                          <span>Area Perimeter</span>
+                        </button>
+                      </div>
+                    )}
 
                     {isDrawingRadius ? (
                       hazardPinGeometryMode === 'perimeter' ? (
